@@ -21,10 +21,6 @@
       "version": "3.1.2",
       "hash": "facdbbcfe9d42924ba869c1d7bbbee20cd3470157627b61deef7bc057033dfe8"
     },
-    "openwrt": {
-      "version": "1.0.7",
-      "hash": "ecc9d2052926e264a9cdac2bbcd2c5ca88227ce4a206dbbfb3db7422cf06f7cd"
-    },
     "processes": {
       "version": "2.0.6",
       "hash": "211a9c137aa49366123b40a97081189c8ac9af7575da927f378431b401409610"

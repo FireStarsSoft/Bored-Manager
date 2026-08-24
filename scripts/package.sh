@@ -71,7 +71,6 @@ REQUIRED_ENTRIES=(
     modules/disk/module.json modules/sensors/module.json
     modules/gpu/module.json modules/container/module.json
     modules/service-fleet/module.json modules/bmc/module.json
-    modules/openwrt/module.json
     docs/MODULE-RULESET.md
     assets/icon.png
     run.sh install.sh bored-manager

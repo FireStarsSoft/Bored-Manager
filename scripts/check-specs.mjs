@@ -11,7 +11,7 @@ import { specProblems } from '../shared/module-ui.ts'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-// The nine built-ins plus the worked example under docs/examples: that folder is
+// The eight built-ins plus the worked example under docs/examples: that folder is
 // what MODULES.md tells people to copy, so it has to pass the same validator -
 // a broken example is a broken module in everyone's first attempt.
 function moduleFolders() {

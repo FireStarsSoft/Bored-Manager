@@ -1,6 +1,15 @@
 # Changelog
 
-All notable changes to Bored Manager. Each module keeps its own changelog in `modules/<id>/CHANGELOG.md`, because module versions are independent of the app's.
+All notable changes to Bored Manager. Each module keeps its own changelog in `modules/<id>/CHANGELOG.md`, because module versions are independent of the app's - and a module developed outside this repository keeps it there instead.
+
+## 0.4.1
+
+**The OpenWRT module now lives in its own repository and is installed rather than shipped.**
+
+- **OpenWRT moved out.** It is developed and released at [FireStarsSoft/Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT) and reaches users through Settings → Modules like any other module: the repository `FireStarsSoft/Bored-Manager-OpenWRT`, its release zip, or the reviewed catalog once its entry is added to `registry/modules.json` (see MAINTENANCE.md - a catalog entry is added with the release it points at, never before it). It was the one shipped module on a release cadence of its own - a router automation nobody managing servers needs installed, big enough to carry a third of the app's module tests - and its versions no longer have to wait for an app release to reach anyone. The app is eight built-in modules from here.
+- **Nothing is taken away from an install that already has it.** An app update copies back every module folder the new version does not carry, which is exactly this case, so 1.0.7 stays where it is, enabled or not, with its rules, per-router state and history. What changes is that the app no longer replaces it: updating to 1.0.8 and everything after comes from its own repository. A fresh install does not get it until it is installed.
+- The app's own knowledge of it went with it: the seeded `refresh.openwrt` / `slowRefresh.openwrt` defaults (which were the fallbacks anyway), the hand-written Intervals group in Settings, and the two interval-badge tooltips. Settings still offers the two speeds for an installed OpenWRT - a module declares its own interval keys and Settings synthesizes a group for one it has no description for - and a speed the user had already chosen is kept in the settings file either way.
+- The module's five test files and half of `config-store-cache` moved with it, and run there against a vendored copy of `shared/` and of the app's own module compiler, pinned to this release. So the scope guard that decides what a module may import is the real one, not a second implementation of it that could disagree.
 
 ## 0.4.0
 

@@ -30,7 +30,7 @@ Not exhaustive — the things that break quietly:
 
 | Area | Check |
 |---|---|
-| First run | Delete `data/`, start: density is auto-detected, five built-in modules appear enabled, Container, Services, BMC and OpenWRT are disabled, no "files modified" badge |
+| First run | Delete `data/`, start: density is auto-detected, five built-in modules appear enabled, Container, Services and BMC are disabled, no "files modified" badge |
 | Auth off / on | With auth off, the UI is usable with no login. Enable it (after setting `bored-admin`'s password): `/api/*` is 401 until login; lockout after 5 failures; `./bored-manager unlock` clears it |
 | Enable / disable | Toggle each module: its page and cards appear and disappear at once, and `data/app.log` shows no poller left behind |
 | Reload | Edit a module file, press Reload: the new spec/main runs, no server restart |
@@ -69,7 +69,7 @@ The conversion goes in `normalizeAppSettings()` in `shared/app-settings.ts`:
 
 ### `MODULE_API_VERSION` (`shared/modules.ts`) — **2**
 
-Bump when the contract in `ModuleContext` or `ModuleMainInstance` changes in a way that breaks an existing module, **or** when the renderer half's shape changes (v2 replaced `entries.renderer` with `ui/*.json`). The app refuses any module whose `apiVersion` is not exactly this number, so a bump means **every module has to be updated and repackaged**, including the nine default ones.
+Bump when the contract in `ModuleContext` or `ModuleMainInstance` changes in a way that breaks an existing module, **or** when the renderer half's shape changes (v2 replaced `entries.renderer` with `ui/*.json`). The app refuses any module whose `apiVersion` is not exactly this number, so a bump means **every module has to be updated and repackaged**, including the eight default ones and the separately released [OpenWRT module](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT).
 
 Adding an optional member to `ModuleContext` is not a breaking change and does not need a bump.
 
@@ -93,6 +93,34 @@ The list of files a release cannot be missing appears twice on purpose — once 
 | `REQUIRED_UPDATE_ENTRIES` in `server/services/update-archive.ts` | what the in-app updater refuses to install without (the files needed to boot and rebuild) |
 
 The packager's list must include everything the updater checks, or a zip built here can fail the in-app check. When you add a core file, add it to **both**.
+
+## Releasing a first-party module that lives elsewhere
+
+The OpenWRT module is maintained in [FireStarsSoft/Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT) and reaches users through the catalog, not through this repository. Its release is a two-repository step, in this order:
+
+1. In the module repo: bump `openwrt/module.json`, add a changelog section, `npm run check`, tag `v<version>` and push. Its release workflow re-runs every check, packs `openwrt-<version>.zip` and attaches it with a `.sha256`.
+2. Here: update that module's object in `registry/modules.json` — `version`, `download` (the new release asset), `sha256` (the value in the release notes) and `verifiedAt`. Nothing else changes.
+
+The archive is packed with a fixed timestamp rather than the clock, so the same source always packs to the same bytes: `npm run pack` in the module repo prints the sha256 a published release must have, and `curl -sL <download> | sha256sum` confirms the entry after the fact. A mismatch is not fatal — the module still installs, the user just gets the `unverified-source` warning — so check it rather than assume it.
+
+**Never add the entry before the release exists.** This repository's `main` *is* the catalog every install reads, so an object pointing at an unpublished asset is a 404 in everyone's Settings → Modules until the release catches up. Until the entry lands, installing from `FireStarsSoft/Bored-Manager-OpenWRT` or from the zip still works - the user just gets the `unverified-source` warning.
+
+OpenWRT has no entry yet. Once `v1.0.8` is published, this is the object to add, with `sha256` replaced by what the release notes report and `verifiedAt` set to the day it was reviewed:
+
+```json
+{
+  "id": "openwrt",
+  "name": "OpenWRT",
+  "description": "Manage an OpenWRT router over SSH without its web UI: live dashboard, bulk PPPoE dialing and one-to-one LAN device to WAN binding.",
+  "author": "Bored Manager",
+  "homepage": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT",
+  "version": "1.0.8",
+  "minAppVersion": "0.3.3",
+  "download": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT/releases/download/v1.0.8/openwrt-1.0.8.zip",
+  "sha256": "<sha256 of that exact asset>",
+  "verifiedAt": "<YYYY-MM-DD>"
+}
+```
 
 ## Reviewing a community module
 

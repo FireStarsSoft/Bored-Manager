@@ -12,6 +12,14 @@ import { now as serverNow, setServerOffset } from '@/lib/clock'
 import { RpcClientError, wsClient } from '@/lib/ws-client'
 import { toast } from 'sonner'
 
+/**
+ * A version this bundle was certainly not built with. Derived rather than
+ * written out: a literal that happened not to match today matches the moment
+ * package.json reaches it, and then these two tests assert the opposite of
+ * what they mean.
+ */
+const OTHER_VERSION = `${__APP_VERSION__}-not-this-build`
+
 const mocks = vi.hoisted(() => {
   type HelloPayload = { version: string; buildTime: string; settingsVersion: number; now: number }
   let systemListener: ((payload: MachinePayload<SystemSnapshot>) => void) | null = null
@@ -410,7 +418,7 @@ describe('multi-machine renderer state', () => {
     vi.stubGlobal('location', { ...location, reload: reloadSpy })
     vi.mocked(toast.info).mockClear()
 
-    mocks.getHelloListener()?.({ version: '0.4.1', buildTime: 'test', settingsVersion: 7, now: Date.now() })
+    mocks.getHelloListener()?.({ version: OTHER_VERSION, buildTime: 'test', settingsVersion: 7, now: Date.now() })
 
     expect(reloadSpy).toHaveBeenCalledTimes(1)
     expect(toast.info).not.toHaveBeenCalled()
@@ -424,11 +432,11 @@ describe('multi-machine renderer state', () => {
     vi.mocked(toast.info).mockClear()
 
     try {
-      mocks.getHelloListener()?.({ version: '0.4.1', buildTime: 'test', settingsVersion: 7, now: Date.now() })
+      mocks.getHelloListener()?.({ version: OTHER_VERSION, buildTime: 'test', settingsVersion: 7, now: Date.now() })
 
       expect(reloadSpy).not.toHaveBeenCalled()
       expect(toast.info).toHaveBeenCalledWith(
-        expect.stringContaining('0.4.1'),
+        expect.stringContaining(OTHER_VERSION),
         expect.objectContaining({ id: 'stale-version', duration: Infinity, action: expect.objectContaining({ label: 'Reload' }) })
       )
     } finally {

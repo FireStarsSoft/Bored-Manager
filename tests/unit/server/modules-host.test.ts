@@ -632,9 +632,9 @@ describe('config shared across a module\'s connected-machine instances', () => {
 /**
  * `defaultEnabled` is documented as "enabled on first install", and boot
  * discovery has always honoured it. The installer did not: every module
- * installed through Settings was recorded enabled, so Container, Services,
- * BMC and OpenWRT - or any third-party module that ships off - started
- * polling every connected machine the moment they were installed.
+ * installed through Settings was recorded enabled, so Container, Services and
+ * BMC - or any third-party module that ships off - started polling every
+ * connected machine the moment they were installed.
  */
 describe('recording an installed module', () => {
   it('leaves a module that ships disabled switched off on a first install', () => {

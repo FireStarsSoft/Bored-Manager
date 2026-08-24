@@ -80,7 +80,7 @@ flowchart TB
 | `services/registry.ts` | `registry/modules.json` on the update repo | the community catalog (cached 24h in `data/registry-cache.json`) |
 | `services/users.ts` | `data/users/users.json` | accounts (`bored-admin` is created on first boot) |
 
-Everything else — the process table, network detail, disk detail, sensors, GPU, containers, the systemd fleet (`service-fleet`), BMC, OpenWRT — lives in a module.
+Everything else — the process table, network detail, disk detail, sensors, GPU, containers, the systemd fleet (`service-fleet`), BMC — lives in a module. So does anything installed from the catalog, which is developed and released outside this repository: the OpenWRT module is one of those.
 
 ## WebSocket RPC
 
@@ -203,7 +203,9 @@ What changes every second and what changes every few minutes are collected on se
 
 | Fast (1–5s) | Slow (30s–30min, or manual) |
 |---|---|
-| CPU, memory, network and disk rates, sensors, GPU, containers, per-process counters, visible BMC tables, OpenWRT router status and WAN-binding reconciliation | mount usage and inodes (`df`), the block device list (`lsblk`), Docker disk usage (`docker system df`), interface addresses / MTU / link speed / gateway / DNS, BMC power sweep, service-fleet SSH sweep, OpenWRT PPPoE log scan and table-map self-heal |
+| CPU, memory, network and disk rates, sensors, GPU, containers, per-process counters, visible BMC tables | mount usage and inodes (`df`), the block device list (`lsblk`), Docker disk usage (`docker system df`), interface addresses / MTU / link speed / gateway / DNS, BMC power sweep, service-fleet SSH sweep |
+
+An installed module picks its own two keys the same way, through `manifest.fastInterval` / `slowInterval`; Settings synthesizes an Intervals group for one the app has no hand-written description for.
 
 Slow sections show how long ago they were read and carry a refresh button (`metrics:refreshSlow`). Starting a stopped poller or changing its interval ticks immediately; starting one again with the same interval is a no-op. Modules with slow pollers also remember their applied configuration so unrelated settings do not re-run `df`, `docker system df`, or a remote sweep.
 

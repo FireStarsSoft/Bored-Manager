@@ -2,10 +2,10 @@ import * as React from 'react'
 import { Download, ExternalLink } from 'lucide-react'
 import type {
   ModuleInstallState,
-  ModuleCatalog,
   ModuleDescriptor,
   ModuleDocs,
-  RegistryEntry
+  ModuleListing,
+  ModuleUpdateAction
 } from '@shared/modules'
 import { compareVersions } from '@shared/modules'
 import { api } from '@/lib/api'
@@ -117,54 +117,158 @@ export function ModuleDetailsDialog({
   )
 }
 
+/** What the button would fetch, and the sentence that says so under it. */
+interface InstallOffer {
+  /** `owner/repo` or a direct archive URL, whichever the row should install. */
+  source: string | null
+  /** Version that would arrive, when it is known. */
+  version: string | null
+  /** True when this is the catalog's reviewed archive rather than the repository. */
+  reviewed: boolean
+}
+
 /**
- * One community module in the catalog: what it is, and whether it needs
- * installing, updating, or nothing at all. `onInstall` just starts the same
- * check/validate flow the manual URL box uses - the catalog is a shortcut to
- * a download link, not a separate install path.
+ * Which of the two things a listing may know about is the right one to fetch.
+ *
+ * The catalog's reviewed archive is the only download that can come back
+ * `catalog-verified`, so it wins whenever it is also the newest thing there
+ * is. The moment the repository has moved past it, preferring the reviewed
+ * bytes would be holding the user on an older release for a badge - so the
+ * repository wins instead and the row says plainly that this one is
+ * unverified.
  */
-export function CatalogEntryRow({
-  entry,
+export function installOffer(listing: ModuleListing): InstallOffer {
+  const latest = listing.check?.latestVersion ?? null
+  const reviewed = listing.reviewed
+  if (reviewed && (latest == null || compareVersions(reviewed.version, latest) >= 0)) {
+    return { source: reviewed.download, version: reviewed.version, reviewed: true }
+  }
+  if (listing.repo) return { source: listing.repo, version: latest, reviewed: false }
+  return reviewed
+    ? { source: reviewed.download, version: reviewed.version, reviewed: true }
+    : { source: null, version: null, reviewed: false }
+}
+
+/** What to offer when no repository has been asked yet, from the catalog alone. */
+function offlineAction(
+  listing: ModuleListing,
+  installedVersion: string | null
+): ModuleUpdateAction | null {
+  if (listing.reviewed) {
+    if (installedVersion == null) return 'install'
+    return compareVersions(listing.reviewed.version, installedVersion) > 0 ? 'update' : 'up-to-date'
+  }
+  // Nothing has been checked and nothing is vouched for: the row may not claim
+  // a version, but the repository is still there to be installed from.
+  return installedVersion == null ? 'install' : null
+}
+
+/**
+ * One module the app can offer, and what to do about it.
+ *
+ * `onInstall` starts exactly the same check/validate flow the manual URL box
+ * uses: this list is a shortcut to a source, never a separate install path,
+ * and nothing is written before the user has seen the checks.
+ */
+export function ModuleListingRow({
+  listing,
   installedVersion,
   appVersion,
   busy,
   onInstall
 }: {
-  entry: RegistryEntry
+  listing: ModuleListing
   installedVersion: string | null
   appVersion: string | null
   busy: boolean
-  onInstall: (url: string) => void
+  onInstall: (source: string) => void
 }): React.JSX.Element {
+  const check = listing.check
+  const offer = installOffer(listing)
+  const action = check?.action ?? offlineAction(listing, installedVersion)
+  const minAppVersion = listing.reviewed?.minAppVersion
   const needsNewerApp =
-    !!entry.minAppVersion && !!appVersion && compareVersions(appVersion, entry.minAppVersion) < 0
-  const action: 'install' | 'update' | null =
-    installedVersion == null
-      ? 'install'
-      : compareVersions(entry.version, installedVersion) > 0
-        ? 'update'
-        : null
+    !!minAppVersion && !!appVersion && compareVersions(appVersion, minAppVersion) < 0
+  const installed = installedVersion != null
+
+  // A repository with no release cannot be installed from at all: the source
+  // zip of a default branch unpacks to a tree whose module.json is not where
+  // findArchiveRoot looks, so an enabled button here would only ever produce
+  // MODULE_ARCHIVE_INVALID. Saying so is more use than letting them find out.
+  const noRelease = action === 'no-release'
+  const canAct = !!offer.source && !noRelease && action !== 'up-to-date' && action !== null
+
+  const note = ((): { text: string; tone: 'muted' | 'warning' } => {
+    if (noRelease) {
+      return {
+        text: `${listing.repo ?? 'This repository'} has no release yet - there is nothing to install.`,
+        tone: 'warning'
+      }
+    }
+    if (check?.error) return { text: check.error, tone: 'warning' }
+    if (!check) {
+      return {
+        text: listing.reviewed
+          ? `Reviewed ${listing.reviewed.version}. Press Check for updates to ask the repository for anything newer.`
+          : 'Not checked yet - press Check for updates to ask the repository what it has released.',
+        tone: 'muted'
+      }
+    }
+    if (action === 'up-to-date') return { text: 'This is the latest release.', tone: 'muted' }
+    if (!offer.source) return { text: 'No source is known for this module.', tone: 'muted' }
+    if (offer.reviewed) {
+      return { text: `Installs the reviewed ${offer.version}.`, tone: 'muted' }
+    }
+    return {
+      text: `Installs ${offer.version ?? 'the latest release'} from ${listing.repo} - straight from the repository, so it is not catalog-verified.`,
+      tone: 'muted'
+    }
+  })()
 
   return (
     <div className="p-2.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="text-sm font-medium">{entry.name}</span>
-        <span className="mono text-xs text-muted-foreground">{entry.version}</span>
-        {entry.author && <span className="text-xs text-muted-foreground">by {entry.author}</span>}
+        <span className="text-sm font-medium">{listing.name}</span>
+        {(offer.version ?? installedVersion) && (
+          <span className="mono text-xs text-muted-foreground">
+            {offer.version ?? installedVersion}
+          </span>
+        )}
+        {(listing.origin === 'official' || listing.origin === 'both') && (
+          <Badge variant="secondary">official</Badge>
+        )}
+        {listing.reviewed && <Badge variant="success">verified</Badge>}
+        {listing.author && <span className="text-xs text-muted-foreground">by {listing.author}</span>}
         <div className="flex-1" />
-        {action ? (
-          <Button size="sm" disabled={busy || needsNewerApp} onClick={() => onInstall(entry.download)}>
-            <Download className="size-3" /> {action === 'update' ? 'Update' : 'Install'}
+        {installed && action !== 'update' && <Badge variant="success">Installed</Badge>}
+        {(canAct || noRelease) && (
+          <Button
+            size="sm"
+            variant={noRelease ? 'secondary' : 'default'}
+            disabled={busy || noRelease || needsNewerApp}
+            onClick={() => offer.source && onInstall(offer.source)}
+          >
+            <Download className="size-3" /> {installed ? 'Update' : 'Install'}
           </Button>
-        ) : (
-          <Badge variant="success">Installed</Badge>
         )}
       </div>
-      {entry.description && <div className="mt-0.5 text-xs text-muted-foreground">{entry.description}</div>}
+      {listing.description && (
+        <div className="mt-0.5 text-xs text-muted-foreground">{listing.description}</div>
+      )}
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        {entry.homepage && (
+        {listing.repo && (
           <a
-            href={entry.homepage}
+            href={`https://github.com/${listing.repo}`}
+            target="_blank"
+            rel="noreferrer"
+            className="mono inline-flex items-center gap-1 text-primary hover:underline"
+          >
+            <ExternalLink className="size-3" /> {listing.repo}
+          </a>
+        )}
+        {listing.homepage && listing.homepage !== `https://github.com/${listing.repo}` && (
+          <a
+            href={listing.homepage}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-primary hover:underline"
@@ -172,14 +276,15 @@ export function CatalogEntryRow({
             <ExternalLink className="size-3" /> Homepage
           </a>
         )}
+        <span className={note.tone === 'warning' ? 'text-warning' : 'text-muted-foreground'}>
+          {note.text}
+        </span>
         {needsNewerApp && (
           <span className="text-warning">
-            Needs Bored Manager {entry.minAppVersion}+ (this is {appVersion})
+            Needs Bored Manager {minAppVersion}+ (this is {appVersion})
           </span>
         )}
       </div>
     </div>
   )
 }
-
-export type { ModuleCatalog }

@@ -921,4 +921,33 @@ describe('init: where a module came from', () => {
 
     expect(host.list()[0]?.state.source).toBe('zip')
   })
+
+  it('stops calling a module "default" once the lock has stopped mentioning it', () => {
+    // The other direction of the same proof, and the one a module moving out
+    // to its own repository walks into: an upgraded install keeps the folder,
+    // so without this it wears a "built in" badge for something the app no
+    // longer ships, the uninstall dialog says the wrong thing, and
+    // `overwritesDefault` stays true - which turns every ordinary update of it
+    // into a warning the user has to confirm past.
+    writeModule('race-module', manifest({ version: '2.0.0' }))
+    writeRegistryEntry('default', '2.0.0')
+    writeFileSync(
+      join(temp.path, 'modules', 'modules.lock.json'),
+      JSON.stringify({ modules: {} })
+    )
+
+    const { host } = makeHost()
+
+    expect(host.list()[0]?.state.source).toBe('zip')
+  })
+
+  it('keeps calling a module "default" while the lock still ships it', () => {
+    writeModule('race-module', manifest({ version: '2.0.0' }))
+    writeRegistryEntry('default', '2.0.0')
+    writeLock('2.0.0')
+
+    const { host } = makeHost()
+
+    expect(host.list()[0]?.state.source).toBe('default')
+  })
 })

@@ -42,6 +42,13 @@ vi.mock('@/lib/api', () => ({
       discardTransaction: mocks.discardTransaction,
       catalog: vi.fn(async () => ({ entries: [], sourceRepo: '', sourceUrl: '', fetchedAt: 0, stale: false })),
       catalogRefresh: vi.fn(),
+      directory: vi.fn(async () => ({
+        listings: [],
+        catalog: { sourceRepo: '', sourceUrl: '', fetchedAt: 0, stale: false },
+        checkedAt: null,
+        checksStale: false
+      })),
+      updatesRefresh: vi.fn(),
       checkUrl: vi.fn(),
       checkFile: vi.fn(),
       install: vi.fn(),

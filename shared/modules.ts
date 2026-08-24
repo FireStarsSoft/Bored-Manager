@@ -186,6 +186,19 @@ export interface ModuleRuntimeState {
   /** SHA-256 over the module folder, see moduleFolderHash. */
   hash: string
   source: ModuleSource
+  /**
+   * `owner/repo` this module was installed from, when it came from a GitHub
+   * repository. Remembered so Settings can check that repository for a newer
+   * release without the user retyping where the module lives.
+   *
+   * Only the repository, never the asset URL: a release asset URL names one
+   * version and is wrong again the moment that module updates, whereas the
+   * repository stays true for the module's whole life and the current asset
+   * is derived from it. Absent for a module installed from a file, or one
+   * installed before the app recorded this - the Settings list falls back to
+   * `OFFICIAL_MODULES` by id there.
+   */
+  repo?: string
   installedAt: number
   updatedAt: number
 }
@@ -313,6 +326,13 @@ export interface RegistryEntry {
   author: string
   /** Opened in a new tab from the catalog; not every entry has one. */
   homepage?: string
+  /**
+   * `owner/repo` the module is developed in, so "check for an update" has
+   * somewhere to ask. Discovery only: it is deliberately not part of
+   * `exactCatalogMatches` - what an entry vouches for is still the exact
+   * `download` + `sha256` pair below and nothing else.
+   */
+  repo?: string
   /** The version that was reviewed - not necessarily the module's latest. */
   version: string
   minAppVersion?: string
@@ -341,6 +361,176 @@ export interface ModuleCatalog {
   fetchedAt: number | null
   /** True when a refetch failed and this is a cached (possibly older) copy. */
   stale: boolean
+}
+
+// ---------- First-party modules, released from their own repositories ----------
+//
+// Modules the app's own maintainers write, each living in its own repository
+// and released on its own schedule. The list is compiled into the app rather
+// than fetched, so Settings can offer them without a network round trip, while
+// offline, and without anyone having to know or type a repository name.
+// server/services/official-modules.ts merges it with the community catalog
+// above; server/services/module-updates.ts is what asks each repository what
+// its latest release is.
+//
+// This list is *discovery, not verification*. It says where a module lives; it
+// says nothing about the bytes of any particular release, and an install from
+// here is graded by exactly the same checks as one typed into the URL box.
+// That is why it carries no `version`, `download` or `sha256`. Those belong to
+// one release: compiling them in would freeze into the app the very coupling
+// that moving these modules out of the repository removed, and a hash pinned
+// here could not grant `catalog-verified` in any case - `exactCatalogMatches`
+// compares against the archive being installed, which for anyone running an
+// older app is a newer release than whatever hash that app was built with.
+
+/** A module the maintainers develop and release in a repository of its own. */
+export interface OfficialModuleEntry {
+  /** Must match the module's own `module.json` id. */
+  id: string
+  name: string
+  description: string
+  author: string
+  /** `owner/repo` on GitHub - the single source of truth for this module. */
+  repo: string
+  homepage: string
+}
+
+export const OFFICIAL_MODULES: readonly OfficialModuleEntry[] = [
+  {
+    id: 'gpu',
+    name: 'GPU',
+    description:
+      'Utilisation, VRAM, temperature and power charts for every GPU the machine reports, with power limit, persistence and clock controls plus an auto power cap that follows the GPUs the machine actually has.',
+    author: 'Bored Manager',
+    repo: 'FireStarsSoft/Bored-Manager-GPU',
+    homepage: 'https://github.com/FireStarsSoft/Bored-Manager-GPU'
+  },
+  {
+    id: 'container',
+    name: 'Container',
+    description:
+      'Docker and Incus side by side: containers with CPU, memory, network and block I/O, inspect with logs and an exec shell, images, volumes and networks - plus tags, bulk create and bulk actions with a check step before anything runs, and installing either runtime on a machine that has neither.',
+    author: 'Bored Manager',
+    repo: 'FireStarsSoft/Bored-Manager-Container',
+    homepage: 'https://github.com/FireStarsSoft/Bored-Manager-Container'
+  },
+  {
+    id: 'service-fleet',
+    name: 'Services',
+    description:
+      'Watch and control systemd services across every machine in an IP range from one page: a status wall per machine, bulk start/stop/restart with a check step, and bulk install of the units you decided every machine must have.',
+    author: 'Bored Manager',
+    repo: 'FireStarsSoft/Bored-Manager-Services',
+    homepage: 'https://github.com/FireStarsSoft/Bored-Manager-Services'
+  },
+  {
+    id: 'bmc',
+    name: 'BMC',
+    description:
+      'Control server mainboards out-of-band through their BMC using IPMI over LAN: power, sensors, event log, boot device.',
+    author: 'Bored Manager',
+    repo: 'FireStarsSoft/Bored-Manager-BMC',
+    homepage: 'https://github.com/FireStarsSoft/Bored-Manager-BMC'
+  },
+  {
+    id: 'openwrt',
+    name: 'OpenWRT',
+    description:
+      'Manage an OpenWRT router over SSH without its web UI: live dashboard, bulk PPPoE dialing and one-to-one LAN device to WAN binding.',
+    author: 'Bored Manager',
+    repo: 'FireStarsSoft/Bored-Manager-OpenWRT',
+    homepage: 'https://github.com/FireStarsSoft/Bored-Manager-OpenWRT'
+  }
+] as const
+
+/** What asking one repository for its latest release came back with. */
+export interface ModuleUpdateCheck {
+  id: string
+  /** `owner/repo` that was asked. */
+  repo: string
+  /** Latest release tag with a leading "v" stripped; null when there is none. */
+  latestVersion: string | null
+  /** What is installed right now, read when the answer is assembled. */
+  installedVersion: string | null
+  /** Where installing that latest release would download from. */
+  downloadUrl?: string
+  /** True when `latestVersion` came from a release rather than a branch zip. */
+  fromRelease: boolean
+  action: ModuleUpdateAction
+  /** Why this one repository could not be read; the others are unaffected. */
+  error?: string
+  checkedAt: number
+}
+
+/**
+ * What the button next to a module should offer.
+ *
+ * `no-release` is a real state and not a failure: a module repository with no
+ * published release cannot be installed at all, because the source zip of a
+ * default branch unpacks to a tree whose `module.json` is not where
+ * `findArchiveRoot` can find it. Offering an Install button there would walk
+ * the user straight into `MODULE_ARCHIVE_INVALID`, so the UI says so and
+ * disables it instead.
+ */
+export type ModuleUpdateAction =
+  | 'install'
+  | 'update'
+  | 'up-to-date'
+  | 'no-release'
+  | 'unknown'
+
+/**
+ * Why a module is in the list: the built-in list names it, the community
+ * catalog names it, both do - or neither does and it is only there because it
+ * is installed and remembered which repository it came from. That last case is
+ * how a third-party module the user found themselves still gets told when its
+ * repository publishes something newer.
+ */
+export type ModuleListingOrigin = 'official' | 'catalog' | 'both' | 'installed'
+
+/** One module Settings can offer, whichever of the two lists named it. */
+export interface ModuleListing {
+  id: string
+  name: string
+  description: string
+  author: string
+  homepage?: string
+  origin: ModuleListingOrigin
+  /** `owner/repo`, when either list knows one. What a live check needs. */
+  repo?: string
+  /**
+   * Present only when the community catalog vouches for a specific archive.
+   * This - not `repo` - is what can earn an install `catalog-verified`.
+   */
+  reviewed?: {
+    version: string
+    download: string
+    minAppVersion?: string
+    verifiedAt: string
+  }
+  /** The most recent answer from `repo`, served from cache unless refreshed. */
+  check?: ModuleUpdateCheck
+}
+
+/** What `modules:directory` and `modules:updatesRefresh` answer. */
+export interface ModuleDirectory {
+  listings: ModuleListing[]
+  /**
+   * How the remote half went. Kept separate from the listings because it
+   * describes one fetch of one file, and cannot honestly describe a list that
+   * is half compiled into the app: offline, `entries` is empty and `stale` is
+   * true while every official module is still listed.
+   */
+  catalog: {
+    sourceRepo: string
+    sourceUrl: string
+    fetchedAt: number | null
+    stale: boolean
+  }
+  /** When the repositories were last asked; null when they never have been. */
+  checkedAt: number | null
+  /** True when at least one repository could not be read this time round. */
+  checksStale: boolean
 }
 
 // ---------- The runtime contract ----------

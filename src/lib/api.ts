@@ -29,7 +29,13 @@ import type {
   UserAccount
 } from '@shared/types'
 import type { SettingsPatch } from '@shared/app-settings'
-import type { ModuleCatalog, ModuleDescriptor, ModuleDocs, ModuleInstallState } from '@shared/modules'
+import type {
+  ModuleCatalog,
+  ModuleDescriptor,
+  ModuleDirectory,
+  ModuleDocs,
+  ModuleInstallState
+} from '@shared/modules'
 import type { ModuleSpecsEntry } from '@shared/module-ui'
 import { createWsApi } from './ws-api'
 import { wsClient } from './ws-client'
@@ -177,6 +183,15 @@ export interface Api {
     catalog(): Promise<ModuleCatalog>
     /** Same, but skips the cache and refetches now. */
     catalogRefresh(): Promise<ModuleCatalog>
+    /**
+     * Every module the app can offer - the built-in first-party list merged
+     * with the catalog - plus the last thing each repository said about its
+     * releases. Reads only what is already cached, so opening Settings never
+     * spends GitHub API budget.
+     */
+    directory(): Promise<ModuleDirectory>
+    /** Same, but asks every repository now. Only a user press should reach this. */
+    updatesRefresh(): Promise<ModuleDirectory>
     /** Call a method a module's main half registered with `ctx.handle`. */
     invoke<T>(machineId: string, moduleId: string, method: string, args: unknown[]): Promise<T>
     /**

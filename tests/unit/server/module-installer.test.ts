@@ -90,7 +90,7 @@ class FakeModulesHost {
     this.unusable.set(id, problem)
   }
 
-  record(id: string, version: string, hash: string, source: ModuleSource): void {
+  record(id: string, version: string, hash: string, source: ModuleSource, repo?: string): void {
     const previous = this.states.get(id)
     const now = Date.now()
     this.states.set(id, {
@@ -99,6 +99,9 @@ class FakeModulesHost {
       version,
       hash,
       source,
+      // Mirrors ModulesHost.record: an install that came from nowhere in
+      // particular leaves the known repository alone.
+      repo: repo ?? previous?.repo,
       installedAt: previous?.installedAt ?? now,
       updatedAt: now
     })
@@ -399,6 +402,97 @@ describe.sequential('ModuleInstaller transaction safety', () => {
     await expect(
       internal.catalogBindingFor({ id, version: '2.0.0' }, sha256, archiveUrl)
     ).resolves.toBeNull()
+  })
+
+  it('still verifies an exact entry whose repo field points somewhere else', async () => {
+    const archiveUrl = 'https://github.com/owner/repo/releases/download/v2/fixture.zip'
+    const sha256 = 'c'.repeat(64)
+    serviceMocks.getCatalog.mockResolvedValue({
+      entries: [
+        {
+          id,
+          name: 'Fixture',
+          description: 'Fixture',
+          author: 'Tests',
+          // Discovery only. What an entry vouches for is the id, the version,
+          // the hash and the download URL - adding `repo` to that set would
+          // quietly turn a wrong signpost into a failed verification.
+          repo: 'somewhere/else',
+          version: '2.0.0',
+          download: archiveUrl,
+          sha256,
+          verifiedAt: '2026-08-25'
+        }
+      ],
+      sourceRepo: 'owner/repo',
+      sourceUrl: 'https://raw.githubusercontent.com/owner/repo/main/registry/modules.json',
+      fetchedAt: Date.now(),
+      stale: false
+    } satisfies ModuleCatalog)
+    const service = new ModuleInstallerService(
+      asHost(new FakeModulesHost()),
+      () => {},
+      () => {},
+      () => 'owner/repo'
+    )
+    const internal = service as unknown as {
+      catalogBindingFor(
+        manifest: { id: string; version: string },
+        archiveSha256: string,
+        sourceUrl: string
+      ): Promise<unknown>
+    }
+    await expect(
+      internal.catalogBindingFor({ id, version: '2.0.0' }, sha256, archiveUrl)
+    ).resolves.toMatchObject({ expectedSha256: sha256 })
+  })
+
+  it('remembers the repository an install was resolved from', async () => {
+    const archiveTree = join(temp.path, 'fixture-repo')
+    writeModuleTree(archiveTree, id, '2.0.0', 'candidate-code')
+    serviceMocks.archiveTree = archiveTree
+    const upload = join(temp.path, 'from-repo.zip')
+    writeFileSync(upload, 'repo archive bytes', 'utf8')
+    const host = new FakeModulesHost()
+    const service = new ModuleInstallerService(asHost(host), () => {}, () => {}, () => 'owner/repo')
+
+    const checked = await service.checkFile(upload)
+    // Stands in for the `owner/repo` branch of checkUrl, which resolves the
+    // repository before the archive is ever fetched.
+    const internal = service as unknown as { staged: { sourceRepo: string | null } | null }
+    internal.staged!.sourceRepo = 'someone/their-module'
+    await service.install(checked.confirmation?.token)
+
+    // Without this the Update button has nowhere to ask, and a module the user
+    // installed from a repository can only ever be updated by retyping it.
+    expect(readModuleRegistry()[id]).toMatchObject({ repo: 'someone/their-module' })
+  })
+
+  it('does not forget the repository when a later build is installed from a file', async () => {
+    const target = join(temp.path, 'modules', id)
+    writeModuleTree(target, id, '1.0.0', 'old-code')
+    writeModuleRegistry({
+      [id]: { ...moduleState(id, '1.0.0', moduleFolderHash(target)), repo: 'someone/their-module' }
+    })
+    const archiveTree = join(temp.path, 'fixture-file')
+    writeModuleTree(archiveTree, id, '2.0.0', 'candidate-code')
+    serviceMocks.archiveTree = archiveTree
+    const upload = join(temp.path, 'local-build.zip')
+    writeFileSync(upload, 'local build bytes', 'utf8')
+    const host = new FakeModulesHost(
+      new Map([[id, { ...moduleState(id, '1.0.0', ''), repo: 'someone/their-module' }]])
+    )
+    const service = new ModuleInstallerService(asHost(host), () => {}, () => {}, () => 'owner/repo')
+
+    const checked = await service.checkFile(upload)
+    await service.install(checked.confirmation?.token)
+
+    // Installing one build from disk is not a decision to stop tracking the
+    // repository - it would cost the module its Update button for good.
+    expect(readModuleRegistry()[id]).toMatchObject({
+      version: '2.0.0',
+      repo: 'someone/their-module'
+    })
   })
 
   it('requires a fresh matching one-use confirmation token for install', async () => {

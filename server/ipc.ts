@@ -12,7 +12,8 @@ import type {
 } from '@shared/types'
 import { DEFAULT_USERNAME, REFRESH_INTERVAL_MS } from '@shared/types'
 import { applySettingsPatch } from '@shared/app-settings'
-import { MODULE_ARCHIVE_MAX_BYTES } from '@shared/modules'
+import type { ModuleDirectory } from '@shared/modules'
+import { MODULE_ARCHIVE_MAX_BYTES, OFFICIAL_MODULES } from '@shared/modules'
 import { registerAuthRoutes, usernameOf } from './auth'
 import { runCleanClose } from './clean-close'
 import { PublicError, ValidationError, internalErrorDetail } from './errors'
@@ -54,6 +55,12 @@ import { TerminalService } from './services/terminals'
 import { UpdaterService } from './services/updater'
 import { ModulesHost, moduleTabActive } from './services/modules-host'
 import { ModuleInstallerService } from './services/module-installer'
+import {
+  readUpdateChecks,
+  refreshUpdateChecks,
+  type UpdateTarget
+} from './services/module-updates'
+import { attachChecks, mergeListings } from './services/official-modules'
 import { getCatalog } from './services/registry'
 import * as store from './services/store'
 import type { SessionController } from './sessions'
@@ -1344,6 +1351,58 @@ export function registerRpc(
     () => getCatalog(appSettings.update.repo, true),
     { resources: ['modules'] }
   )
+
+  /**
+   * Every module the app can offer, from the built-in list of first-party
+   * repositories and the community catalog together, each carrying whatever
+   * its repository last said about its releases.
+   *
+   * `refresh` is the whole difference between the two channels below: without
+   * it nothing here touches the network beyond the catalog fetch that was
+   * already happening, so opening Settings costs no GitHub API budget.
+   */
+  const moduleDirectory = async (refresh: boolean): Promise<ModuleDirectory> => {
+    const catalog = await getCatalog(appSettings.update.repo)
+    const installed = modulesHost.list().map((entry) => ({
+      id: entry.manifest.id,
+      name: entry.manifest.name,
+      description: entry.manifest.description,
+      author: entry.manifest.author,
+      repo: entry.state.repo
+    }))
+    const listings = mergeListings(OFFICIAL_MODULES, catalog.entries, installed)
+    // Read at answer time rather than cached with the release: a module that
+    // was installed a second ago turns from "install" into "up-to-date"
+    // without anyone spending a request to discover it.
+    const targets: UpdateTarget[] = listings.flatMap((listing) =>
+      listing.repo
+        ? [
+            {
+              id: listing.id,
+              repo: listing.repo,
+              installedVersion: modulesHost.installed(listing.id)?.version ?? null
+            }
+          ]
+        : []
+    )
+    const result = refresh ? await refreshUpdateChecks(targets) : readUpdateChecks(targets)
+    return {
+      listings: attachChecks(listings, result.checks),
+      catalog: {
+        sourceRepo: catalog.sourceRepo,
+        sourceUrl: catalog.sourceUrl,
+        fetchedAt: catalog.fetchedAt,
+        stale: catalog.stale
+      },
+      checkedAt: result.checkedAt,
+      checksStale: result.stale
+    }
+  }
+
+  rpc.registerHandler('modules:directory', () => moduleDirectory(false))
+  rpc.registerHandler('modules:updatesRefresh', () => moduleDirectory(true), {
+    resources: ['modules']
+  })
 
   // A log block with both startMethod/stopMethod routes through here instead
   // of calling the module directly, so the host - not whichever browser

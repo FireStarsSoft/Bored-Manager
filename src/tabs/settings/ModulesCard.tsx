@@ -13,7 +13,7 @@ import {
   Trash2,
   XCircle
 } from 'lucide-react'
-import type { ModuleInstallState, ModuleCatalog, ModuleDescriptor } from '@shared/modules'
+import type { ModuleInstallState, ModuleDirectory, ModuleDescriptor } from '@shared/modules'
 import { api } from '@/lib/api'
 import { useApp } from '@/state/store'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -28,8 +28,8 @@ import { errorMessage } from '@/lib/utils'
 import { FilePickerButton, timeLabel } from './shared'
 import { ModuleChecks } from './module-checks'
 import {
-  CatalogEntryRow,
   ModuleDetailsDialog,
+  ModuleListingRow,
   moduleProgressLabel,
   moduleProgressPct
 } from './module-catalog'
@@ -53,8 +53,9 @@ function ModulesCard(): React.JSX.Element {
   const [confirmRemove, setConfirmRemove] = React.useState<ModuleDescriptor | null>(null)
   const [reloadingId, setReloadingId] = React.useState<string | null>(null)
   const [recovering, setRecovering] = React.useState(false)
-  const [catalog, setCatalog] = React.useState<ModuleCatalog | null>(null)
+  const [directory, setDirectory] = React.useState<ModuleDirectory | null>(null)
   const [catalogBusy, setCatalogBusy] = React.useState(false)
+  const [checksBusy, setChecksBusy] = React.useState(false)
   const [appVersion, setAppVersion] = React.useState<string | null>(null)
 
   React.useEffect(() => {
@@ -68,8 +69,17 @@ function ModulesCard(): React.JSX.Element {
     return off
   }, [noticeError])
 
+  // What is installed decides what each row offers, so the list is re-read
+  // whenever that changes - after an install, an uninstall or an update. It
+  // costs nothing over the wire: `directory` reads the two caches on the
+  // server and never asks GitHub anything.
+  const installedSignature = modules.map((m) => `${m.manifest.id}@${m.state.version}`).join(',')
+
   React.useEffect(() => {
-    void api.modules.catalog().then(setCatalog).catch(noticeError)
+    void api.modules.directory().then(setDirectory).catch(noticeError)
+  }, [installedSignature, noticeError])
+
+  React.useEffect(() => {
     void api.app.info().then((info) => setAppVersion(info.version)).catch(noticeError)
   }, [noticeError])
 
@@ -87,14 +97,30 @@ function ModulesCard(): React.JSX.Element {
     if (next.error) showNotice('error', next.error)
   }
 
+  // Two different remote reads, kept on two different buttons on purpose: the
+  // catalog is one file on the update repository, the update check is one API
+  // call per module repository. Behind one button there would be no way to
+  // tell which of them had failed.
   const doCatalogRefresh = async (): Promise<void> => {
     setCatalogBusy(true)
     try {
-      setCatalog(await api.modules.catalogRefresh())
+      await api.modules.catalogRefresh()
+      setDirectory(await api.modules.directory())
     } catch (err) {
       showNotice('error', `Could not refresh the catalog: ${errorMessage(err)}`)
     } finally {
       setCatalogBusy(false)
+    }
+  }
+
+  const doUpdatesRefresh = async (): Promise<void> => {
+    setChecksBusy(true)
+    try {
+      setDirectory(await api.modules.updatesRefresh())
+    } catch (err) {
+      showNotice('error', `Could not check the module repositories: ${errorMessage(err)}`)
+    } finally {
+      setChecksBusy(false)
     }
   }
 
@@ -349,50 +375,75 @@ function ModulesCard(): React.JSX.Element {
           )}
         </div>
 
-        {/* Catalog */}
+        {/* Official & catalog modules */}
         <div className="border-t border-border pt-3">
-          <div className="mb-2 flex items-center gap-2">
+          <div className="mb-2 flex flex-wrap items-center gap-2">
             <Store className="size-3.5 text-primary" />
-            <span className="text-sm font-medium">Catalog</span>
-            <span className="text-xs text-muted-foreground">
-              {timeLabel(catalog?.fetchedAt ?? null)}
-              {catalog?.stale && (
-                <Badge variant="warning" className="ml-1.5">
-                  stale
-                </Badge>
-              )}
-            </span>
+            <span className="text-sm font-medium">Official &amp; catalog modules</span>
             <div className="flex-1" />
-            <Button size="sm" variant="secondary" disabled={catalogBusy} onClick={() => void doCatalogRefresh()}>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={catalogBusy}
+              onClick={() => void doCatalogRefresh()}
+            >
               {catalogBusy ? (
                 <Loader2 className="size-3 animate-spin" />
               ) : (
                 <RefreshCw className="size-3" />
               )}
-              Refresh
+              Refresh catalog
+            </Button>
+            <Button size="sm" disabled={checksBusy} onClick={() => void doUpdatesRefresh()}>
+              {checksBusy ? (
+                <Loader2 className="size-3 animate-spin" />
+              ) : (
+                <CloudDownload className="size-3" />
+              )}
+              Check for updates
             </Button>
           </div>
+          <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span>
+              Catalog {timeLabel(directory?.catalog.fetchedAt ?? null)}
+              {directory?.catalog.stale && (
+                <Badge variant="warning" className="ml-1.5">
+                  stale
+                </Badge>
+              )}
+            </span>
+            <span>
+              Repositories {timeLabel(directory?.checkedAt ?? null)}
+              {directory != null && directory.checksStale && (
+                <Badge variant="warning" className="ml-1.5">
+                  stale
+                </Badge>
+              )}
+            </span>
+          </div>
           <div className="mb-2 text-xs text-muted-foreground">
-            Community modules reviewed and vouched for. Installing one still runs through the same
-            checks below.
+            Modules built by the Bored Manager maintainers, each released from its own repository,
+            together with anything the community catalog vouches for. Knowing where a module lives
+            is not the same as having checked it: installing one still runs through the same checks
+            below, and only a catalog entry can make an install verified.
           </div>
           <div className="divide-y divide-border rounded-md border border-border">
-            {(catalog?.entries ?? []).map((entry) => (
-              <CatalogEntryRow
-                key={entry.id}
-                entry={entry}
+            {(directory?.listings ?? []).map((listing) => (
+              <ModuleListingRow
+                key={listing.id}
+                listing={listing}
                 installedVersion={
-                  modules.find((m) => m.manifest.id === entry.id)?.state.version ?? null
+                  modules.find((m) => m.manifest.id === listing.id)?.state.version ?? null
                 }
                 appVersion={appVersion}
                 busy={busy}
                 onInstall={(target) => void doCheckUrl(target)}
               />
             ))}
-            {catalog != null && catalog.entries.length === 0 && (
+            {directory != null && directory.listings.length === 0 && (
               <div className="p-2.5 text-xs text-muted-foreground">
-                The catalog is empty right now - nothing has been reviewed yet, or it could not be
-                fetched.
+                Nothing to offer right now - the catalog could not be fetched and no first-party
+                module is listed.
               </div>
             )}
           </div>

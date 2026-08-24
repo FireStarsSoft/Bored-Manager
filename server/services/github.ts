@@ -152,6 +152,18 @@ export async function defaultBranchZipUrl(repo: string): Promise<string> {
   return `https://codeload.github.com/${repo}/zip/refs/heads/${encodeURIComponent(body.default_branch)}`
 }
 
+/**
+ * Which asset on a module repository's release is the module archive: any
+ * `.zip` that is not one of the app's own `bored-manager-X.Y.Z.zip` builds.
+ *
+ * Shared by the installer (which downloads it) and the update check (which
+ * only reads its version), because the two disagreeing is a bug the user
+ * sees as a lie: Settings offering 1.0.8 while Install fetches 1.0.7.
+ */
+export function isModuleZipAsset(name: string): boolean {
+  return name.toLowerCase().endsWith('.zip') && !/^bored-manager-.*\.zip$/i.test(name)
+}
+
 export interface GithubReleaseZip {
   url: string
   /** tag_name with a leading "v" stripped, "" when the release did not set one */

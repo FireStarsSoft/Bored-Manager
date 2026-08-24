@@ -96,10 +96,35 @@ The packager's list must include everything the updater checks, or a zip built h
 
 ## Releasing a first-party module that lives elsewhere
 
-The OpenWRT module is maintained in [FireStarsSoft/Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT) and reaches users through the catalog, not through this repository. Its release is a two-repository step, in this order:
+Five modules are maintained outside this repository and reach users through Settings → Modules rather than through a release here:
 
-1. In the module repo: bump `openwrt/module.json`, add a changelog section, `npm run check`, tag `v<version>` and push. Its release workflow re-runs every check, packs `openwrt-<version>.zip` and attaches it with a `.sha256`.
+| Module | id | Repository |
+|---|---|---|
+| OpenWRT | `openwrt` | [FireStarsSoft/Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT) |
+| GPU | `gpu` | [FireStarsSoft/Bored-Manager-GPU](https://github.com/FireStarsSoft/Bored-Manager-GPU) |
+| Container | `container` | [FireStarsSoft/Bored-Manager-Container](https://github.com/FireStarsSoft/Bored-Manager-Container) |
+| Services | `service-fleet` | [FireStarsSoft/Bored-Manager-Services](https://github.com/FireStarsSoft/Bored-Manager-Services) |
+| BMC | `bmc` | [FireStarsSoft/Bored-Manager-BMC](https://github.com/FireStarsSoft/Bored-Manager-BMC) |
+
+The repository is named `-Services` but the module id stays `service-fleet`: `services` is in `RESERVED_MODULE_IDS`, and `package-module.mjs` requires the folder name to equal the manifest id.
+
+Each module release is a two-repository step, in this order:
+
+1. In the module repo: bump `<id>/module.json`, add a changelog section, `npm run check`, tag `v<version>` and push. Its release workflow re-runs every check, packs `<id>-<version>.zip` and attaches it with a `.sha256`.
 2. Here: update that module's object in `registry/modules.json` — `version`, `download` (the new release asset), `sha256` (the value in the release notes) and `verifiedAt`. Nothing else changes.
+
+**A module repository is not installable until step 1 has published a release.** These repositories keep the module in `<id>/` alongside `shared/`, `vendor/`, `tests/` and `scripts/`, so the default-branch source zip has no root `findArchiveRoot` can find (`server/services/download.ts`) and typing the repository name into Settings ends in `MODULE_ARCHIVE_INVALID`. Settings shows such a repository as `no-release` with its Install button disabled, which is the honest answer, but it does mean a module split out of this repository has to be released before the app stops shipping it.
+
+### Where a module id is written down more than once
+
+| Place | Effect of getting it wrong |
+|---|---|
+| `<id>/module.json` and the folder name | `package-module.mjs` refuses to pack |
+| `modules/modules.lock.json` (built-in modules only) | a module in the lock is `source: 'default'`; one the lock has stopped mentioning becomes `'zip'` on the next start |
+| `OFFICIAL_MODULES` in `shared/modules.ts` | which repository Check for updates asks about |
+| `registry/modules.json` | which archive an install can be verified against |
+
+Note the asymmetry: adding a module to the **built-in list** means editing `shared/modules.ts` and shipping an app release, while adding a **catalog** entry takes effect for every install as soon as it is merged. That is the trade — the built-in list is always there and works offline, the catalog changes without waiting for anyone to update.
 
 The archive is packed with a fixed timestamp rather than the clock, so the same source always packs to the same bytes: `npm run pack` in the module repo prints the sha256 a published release must have, and `curl -sL <download> | sha256sum` confirms the entry after the fact. A mismatch is not fatal — the module still installs, the user just gets the `unverified-source` warning — so check it rather than assume it.
 

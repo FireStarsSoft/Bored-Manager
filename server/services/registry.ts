@@ -69,6 +69,12 @@ function normalizeEntry(raw: unknown): RegistryEntry | null {
     author: typeof raw['author'] === 'string' ? raw['author'] : '',
     homepage:
       typeof raw['homepage'] === 'string' && raw['homepage'] ? raw['homepage'] : undefined,
+    // Discovery only, and dropped rather than fatal when malformed: an entry
+    // whose `repo` is nonsense still has a `download` and a `sha256`, which
+    // are the fields verification is actually built on. Losing the whole
+    // entry over the one field nothing is checked against would be worse.
+    repo:
+      typeof raw['repo'] === 'string' && isGithubRepoName(raw['repo']) ? raw['repo'] : undefined,
     version: raw['version'],
     minAppVersion:
       typeof raw['minAppVersion'] === 'string' &&

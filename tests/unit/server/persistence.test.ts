@@ -179,6 +179,56 @@ describe.sequential('security-sensitive persistence recovery', () => {
     expect(() => readModuleRegistry()).toThrow(/Cannot load module registry|application data/)
   })
 
+  it('carries a module repository across a write and a read', () => {
+    writeModuleRegistry({
+      thing: {
+        id: 'thing',
+        enabled: true,
+        version: '1.0.0',
+        hash: 'h',
+        source: 'url',
+        repo: 'someone/thing',
+        installedAt: 1,
+        updatedAt: 2
+      }
+    })
+
+    // Without the round trip the field is silently dropped on the next start,
+    // and the Update button quietly forgets where to ask.
+    expect(readModuleRegistry()['thing']).toMatchObject({ repo: 'someone/thing' })
+  })
+
+  it('drops a malformed module repository rather than refusing to start', () => {
+    const file = join(temp.path, 'data', 'user-settings', 'modules.json')
+    mkdirSync(join(temp.path, 'data', 'user-settings'), { recursive: true })
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        modules: {
+          thing: {
+            id: 'thing',
+            enabled: true,
+            version: '1.0.0',
+            hash: 'h',
+            source: 'url',
+            repo: 'not a repository name',
+            installedAt: 1,
+            updatedAt: 2
+          }
+        }
+      }),
+      'utf8'
+    )
+
+    // This document is read inside ModulesHost.init(), which has nothing
+    // catching for it: throwing over one optional convenience field would not
+    // lose the field, it would stop the app from starting.
+    const modules = readModuleRegistry()
+    expect(modules['thing']).toMatchObject({ id: 'thing', version: '1.0.0' })
+    expect(modules['thing']?.repo).toBeUndefined()
+  })
+
   it('recovers known hosts only from a valid backup', () => {
     const fingerprint = 'a'.repeat(64)
     let challenge!: HostKeyError

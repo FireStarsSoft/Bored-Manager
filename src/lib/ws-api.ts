@@ -28,7 +28,13 @@ import type {
   UserAccount
 } from '@shared/types'
 import type { SettingsPatch } from '@shared/app-settings'
-import type { ModuleCatalog, ModuleDescriptor, ModuleDocs, ModuleInstallState } from '@shared/modules'
+import type {
+  ModuleCatalog,
+  ModuleDescriptor,
+  ModuleDirectory,
+  ModuleDocs,
+  ModuleInstallState
+} from '@shared/modules'
 import type { ModuleSpecsEntry } from '@shared/module-ui'
 import type { Api, AppInfo, SavedSettings } from './api'
 import type { HelloPayload } from '@shared/types'
@@ -193,6 +199,8 @@ export function createWsApi(client: WsClient): Api {
       onListChanged: (cb: (list: ModuleDescriptor[]) => void) => on('push:modules-list', cb),
       catalog: () => invoke<ModuleCatalog>('modules:catalog'),
       catalogRefresh: () => invoke<ModuleCatalog>('modules:catalogRefresh'),
+      directory: () => invoke<ModuleDirectory>('modules:directory'),
+      updatesRefresh: () => invoke<ModuleDirectory>('modules:updatesRefresh'),
 
       invoke: <T>(machineId: string, moduleId: string, method: string, args: unknown[]) =>
         invoke<T>(`module:${moduleId}:invoke:${method}`, machineId, ...args),

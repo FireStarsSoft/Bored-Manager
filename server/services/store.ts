@@ -22,6 +22,7 @@ import {
 } from '@shared/app-settings'
 import { isFiniteNumber, isRecord } from '@shared/validation'
 import { MODULE_ID_PATTERN, type ModuleRuntimeState } from '@shared/modules'
+import { isGithubRepoName } from './github'
 import { decryptString, encryptString, isEncrypted } from './secret'
 import {
   backupFile,
@@ -407,6 +408,14 @@ function moduleRegistryDocument(value: unknown): ModuleRegistryFile {
       version: raw['version'],
       hash: raw['hash'],
       source: raw['source'] as ModuleRuntimeState['source'],
+      // Dropped when malformed rather than thrown on, unlike every field
+      // above. This document is read during ModulesHost.init(), which has no
+      // handler around it, so throwing here does not lose one optional field -
+      // it stops the app from starting. What `repo` buys is an Update button
+      // that knows where to look; forfeiting that is the right price.
+      ...(typeof raw['repo'] === 'string' && isGithubRepoName(raw['repo'])
+        ? { repo: raw['repo'] }
+        : {}),
       installedAt: raw['installedAt'],
       updatedAt: raw['updatedAt']
     }

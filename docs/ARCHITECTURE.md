@@ -78,6 +78,8 @@ flowchart TB
 | `services/modules-host.ts` | `modules/*` | discovery, integrity, compile, activation, `modules:specs` |
 | `services/module-installer.ts` | a module zip | installing, updating, removing and reloading modules |
 | `services/registry.ts` | `registry/modules.json` on the update repo | the community catalog (cached 24h in `data/registry-cache.json`) |
+| `services/official-modules.ts` | — | merges the built-in first-party list with the catalog into the one list Settings offers. Pure: `repo` is where to look, `reviewed` is what somebody checked, and only the second can earn an install verification |
+| `services/module-updates.ts` | `api.github.com/repos/<repo>/releases/latest` | what each module repository has released (cached 6h in `data/module-updates-cache.json`). Reached only by Check for updates, three requests at a time, and stops asking when GitHub reports its limit spent |
 | `services/users.ts` | `data/users/users.json` | accounts (`bored-admin` is created on first boot) |
 
 Everything else — the process table, network detail, disk detail, sensors, GPU, containers, the systemd fleet (`service-fleet`), BMC — lives in a module. So does anything installed from the catalog, which is developed and released outside this repository: the OpenWRT module is one of those.
@@ -127,6 +129,7 @@ The surface is typed once in `src/lib/api.ts` and implemented by `src/lib/ws-api
 | `modules:installState` / `modules:checkUrl` / `modules:install` / `modules:uninstall` / `modules:cancel` | the install pipeline |
 | `modules:recover` / `modules:discardTransaction(transactionId)` | an install/uninstall that was interrupted and could not be rolled back: retry the recovery, or give up on that one journal so the rest can run again |
 | `modules:catalog` / `modules:catalogRefresh` | community catalog (cache / force refetch) |
+| `modules:directory` / `modules:updatesRefresh` | every module the app can offer: the built-in first-party list (`OFFICIAL_MODULES` in `shared/modules.ts`) merged with the catalog, each row carrying what its own repository last said about its releases. `directory` reads only the two server-side caches, so opening Settings costs no GitHub API budget; `updatesRefresh` is the one thing that asks `api.github.com`, and only a user pressing Check for updates reaches it. Which version is installed is read when the answer is assembled rather than cached, so a module installed a second ago is already up to date |
 | `update:state` / `update:check` / `update:checkRepo` / `update:cancel` / `update:apply` / `update:consumeResult` | in-app app update |
 | `app:info` / `app:restart` / `app:ping` | version + restart the server process. `app:ping` is diagnostics-only - no renderer code calls it |
 | `module:logs:start` / `module:logs:stop` | one `log` block's stream, held by every browser watching it rather than by whoever asked first. A block that names both a `startMethod` and a `stopMethod` routes through these instead of invoking the module directly (`LogBlock.tsx`): the first watcher starts the stream, the last one to let go stops it, and a socket that closes without stopping - a shut tab, a crash, a lost network - drops its hold with it. Two browsers on the same log therefore attach to the one stream instead of restarting it under each other |

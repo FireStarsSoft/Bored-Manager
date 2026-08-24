@@ -515,7 +515,22 @@ export class ModulesHost {
             // once installed over this id) goes stale the moment the folder
             // on disk is the one the lock ships. The lock answering for this
             // exact version is that proof.
-            source: lock[id]?.version === version ? 'default' : prev.source
+            //
+            // The lock is evidence in both directions, and the second one
+            // matters as soon as a module moves out into a repository of its
+            // own: the lock no longer listing this id at all is the app saying
+            // it has stopped shipping the module. Without this an upgraded
+            // install would call it 'default' forever - a "built in" badge for
+            // something the app does not ship, the wrong sentence in the
+            // uninstall dialog, and `overwritesDefault` stuck true, which
+            // turns every ordinary update of it into a warning the user has to
+            // confirm past.
+            source:
+              lock[id]?.version === version
+                ? 'default'
+                : lock[id] == null && prev.source === 'default'
+                  ? 'zip'
+                  : prev.source
           }
         : {
             id,
@@ -1041,7 +1056,13 @@ export class ModulesHost {
    * the manifest that was just written; a manifest that could not be read
    * leaves a stub behind and falls back to enabled, as it did before.
    */
-  record(id: string, version: string, hash: string, source: ModuleSource): void {
+  record(
+    id: string,
+    version: string,
+    hash: string,
+    source: ModuleSource,
+    repo?: string
+  ): void {
     const prev = this.states.get(id)
     const now = Date.now()
     this.states.set(id, {
@@ -1050,6 +1071,12 @@ export class ModulesHost {
       version,
       hash,
       source,
+      // An install that did not come from a repository - a zip the user picked,
+      // a bare URL - leaves the known repository alone rather than clearing it.
+      // Otherwise installing one build from a file would permanently cost the
+      // module its Update button, which is the opposite of what picking a file
+      // once was meant to mean.
+      repo: repo ?? prev?.repo,
       installedAt: prev?.installedAt ?? now,
       updatedAt: now
     })

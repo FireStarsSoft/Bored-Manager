@@ -51,7 +51,13 @@ import {
   type DownloadHandle
 } from './download'
 import { compileModuleAt } from './module-compiler'
-import { defaultBranchZipUrl, latestReleaseZip, looksLikeZipUrl, parseGithubRepo } from './github'
+import {
+  defaultBranchZipUrl,
+  isModuleZipAsset,
+  latestReleaseZip,
+  looksLikeZipUrl,
+  parseGithubRepo
+} from './github'
 import type { ModulesHost } from './modules-host'
 import { moduleFolderHash, modulesDir, moduleDir } from './modules-host'
 import { backupFile, writeAtomicPrivateFile } from './private-file'
@@ -143,6 +149,13 @@ interface StagedModule {
   manifest: ModuleManifest
   source: ModuleSource
   sourceUrl: string | null
+  /**
+   * `owner/repo` this archive was resolved from, when the user pointed at a
+   * repository rather than a bare URL or a file. Recorded against the module
+   * so a later "check for updates" knows where to ask - see
+   * ModuleRuntimeState.repo.
+   */
+  sourceRepo: string | null
   catalogBinding: CatalogBinding | null
 }
 
@@ -1061,10 +1074,7 @@ export class ModuleInstallerService {
         progress: undefined
       })
       try {
-        const release = await latestReleaseZip(
-          repo,
-          (name) => name.toLowerCase().endsWith('.zip') && !/^bored-manager-.*\.zip$/i.test(name)
-        )
+        const release = await latestReleaseZip(repo, isModuleZipAsset)
         resolvedUrl = release?.url ?? (await defaultBranchZipUrl(repo))
       } catch (error) {
         if (runId !== this.runId) return this.state
@@ -1138,7 +1148,7 @@ export class ModuleInstallerService {
       this.transfer = null
     }
     if (runId !== this.runId) return this.state
-    return this.inspect(archivePath, runId, 'url', normalized.trusted, normalized.value)
+    return this.inspect(archivePath, runId, 'url', normalized.trusted, normalized.value, repo)
   }
 
   /** Grade a zip the user picked from disk after copying it into private staging. */
@@ -1189,7 +1199,7 @@ export class ModuleInstallerService {
       }
       return this.failState(error, 'The uploaded archive could not be staged')
     }
-    return this.inspect(archivePath, runId, 'zip', true, null)
+    return this.inspect(archivePath, runId, 'zip', true, null, null)
   }
 
   private async inspect(
@@ -1197,7 +1207,8 @@ export class ModuleInstallerService {
     runId: number,
     source: ModuleSource,
     trusted: boolean,
-    sourceUrl: string | null
+    sourceUrl: string | null,
+    sourceRepo: string | null
   ): Promise<ModuleInstallState> {
     const work = this.workspace
     if (!work) return this.setState({ phase: 'error', error: 'Private staging is no longer available' })
@@ -1288,6 +1299,7 @@ export class ModuleInstallerService {
         manifest: result.manifest!,
         source,
         sourceUrl,
+        sourceRepo,
         catalogBinding: result.catalogBinding
       }
       confirmation = this.issueConfirmation(this.staged)
@@ -2036,7 +2048,13 @@ export class ModuleInstallerService {
 
       writeJournal(journal, 'updating-state')
       this.host.rescan(id)
-      this.host.record(id, version, moduleFolderHash(target), staged.source)
+      this.host.record(
+        id,
+        version,
+        moduleFolderHash(target),
+        staged.source,
+        staged.sourceRepo ?? undefined
+      )
       const built = await this.host.reload(id)
       if (!built.ok) {
         log(`[module-installer] candidate activation failed: ${built.error}`)

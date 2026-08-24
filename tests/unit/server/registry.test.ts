@@ -104,6 +104,25 @@ describe('source-bound module registry cache', () => {
     expect((await getCatalog('owner/repo', true)).entries).toEqual([])
     expect((await getCatalog('owner/repo')).entries).toEqual([])
   })
+  it('keeps a repository an entry names, so its updates can be checked', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => catalog([{ ...entry, repo: 'owner/test-module' }])))
+
+    const result = await getCatalog('owner/one')
+    expect(result.entries[0]).toMatchObject({ repo: 'owner/test-module' })
+  })
+
+  it('drops a malformed repository but keeps the entry it was on', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => catalog([{ ...entry, repo: 'https://evil.test/x' }])))
+
+    // `repo` is discovery, never verification: the fields an entry is actually
+    // checked against - download and sha256 - are still all there, and losing
+    // the whole entry over a bad signpost would be the worse trade.
+    const result = await getCatalog('owner/one')
+    expect(result.entries).toHaveLength(1)
+    expect(result.entries[0]?.repo).toBeUndefined()
+    expect(result.entries[0]).toMatchObject({ download: entry.download, sha256: entry.sha256 })
+  })
+
   it('refuses a catalog body over the byte cap instead of buffering it', async () => {
     // The catalog is a remote document nobody here controls; response.json()
     // would happily buffer whatever arrives.

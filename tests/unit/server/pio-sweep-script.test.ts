@@ -157,7 +157,7 @@ describe.skipIf(!hasPosixShell)('the /proc per-process I/O sweep, run through a 
    * connection, which is why it used to be given `/dev/null` to read instead.
    */
   it('never reads its own stdin', () => {
-    const { rows, code } = sweep(['/proc/[0-9]*/io'], () => {}, 'read_bytes: 7\nwrite_bytes: 8\n')
+    const { rows, code } = sweep(['proc/[0-9]*/io'], () => {}, 'read_bytes: 7\nwrite_bytes: 8\n')
 
     expect(code).toBe(0)
     expect(rows).toEqual([])

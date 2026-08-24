@@ -69,8 +69,6 @@ REQUIRED_ENTRIES=(
     modules modules/modules.lock.json
     modules/processes/module.json modules/network/module.json
     modules/disk/module.json modules/sensors/module.json
-    modules/gpu/module.json modules/container/module.json
-    modules/service-fleet/module.json modules/bmc/module.json
     docs/MODULE-RULESET.md
     assets/icon.png
     run.sh install.sh bored-manager

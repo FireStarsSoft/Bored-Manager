@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
 import type { ModuleManifest } from '@shared/modules'
 import {
+  moduleFolderHash,
   ModulesHost,
   moduleSurfaceActive,
   type ModuleMachineRuntime
@@ -632,9 +633,10 @@ describe('config shared across a module\'s connected-machine instances', () => {
 /**
  * `defaultEnabled` is documented as "enabled on first install", and boot
  * discovery has always honoured it. The installer did not: every module
- * installed through Settings was recorded enabled, so Container, Services and
- * BMC - or any third-party module that ships off - started polling every
- * connected machine the moment they were installed.
+ * installed through Settings was recorded enabled, so a module that ships off
+ * started polling every connected machine the moment it was installed. That
+ * is now the only way such a module can arrive at all - nothing the app ships
+ * comes up disabled any more.
  */
 describe('recording an installed module', () => {
   it('leaves a module that ships disabled switched off on a first install', () => {
@@ -874,7 +876,7 @@ describe('a compiled bundle replaced behind the app', () => {
  * shipping that flips it back.
  */
 describe('init: where a module came from', () => {
-  function writeRegistryEntry(source: string, version: string): void {
+  function writeRegistryEntry(source: string, version: string, hash = 'h'): void {
     mkdirSync(join(temp.path, 'data', 'user-settings'), { recursive: true })
     writeFileSync(
       join(temp.path, 'data', 'user-settings', 'modules.json'),
@@ -885,7 +887,7 @@ describe('init: where a module came from', () => {
             id: 'race-module',
             enabled: true,
             version,
-            hash: 'h',
+            hash,
             source,
             installedAt: 1,
             updatedAt: 1
@@ -949,5 +951,32 @@ describe('init: where a module came from', () => {
     const { host } = makeHost()
 
     expect(host.list()[0]?.state.source).toBe('default')
+  })
+
+  it('does not call a module the app stopped shipping modified as well', () => {
+    // The upgrade an install actually walks through when a module moves out to
+    // its own repository. update.sh copies back every module folder the new
+    // version does not carry, so the folder is the old one byte for byte and
+    // its recorded hash is the one the old lock shipped - the entry loses the
+    // "built in" label and nothing else. Reading the lock as proof in both
+    // directions must not cost the module its hash on the way past: a "files
+    // modified" badge here is the app accusing the user of editing a folder
+    // the updater itself put back, and integrity is not cosmetic - anything
+    // but `ok` refuses to activate the module at all.
+    writeModule('race-module', manifest({ version: '2.0.0' }))
+    writeRegistryEntry(
+      'default',
+      '2.0.0',
+      moduleFolderHash(join(temp.path, 'modules', 'race-module'))
+    )
+    writeFileSync(
+      join(temp.path, 'modules', 'modules.lock.json'),
+      JSON.stringify({ modules: {} })
+    )
+
+    const { host } = makeHost()
+
+    expect(host.list()[0]?.state.source).toBe('zip')
+    expect(host.list()[0]?.integrity).toBe('ok')
   })
 })

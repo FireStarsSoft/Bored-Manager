@@ -28,6 +28,11 @@ export const SLOW_OPTIONS = SLOW_REFRESH_OPTIONS.map((o) => ({ value: String(o.v
  * out while its module is switched off - an interval for something that is not
  * running is a setting with no effect. The System group has none: the app
  * collects that one itself.
+ *
+ * Only modules the app ships are curated here. Anything installed from a
+ * repository gets its group from `extraIntervalGroups` below, built out of the
+ * manifest's own `fastInterval`/`slowInterval` - which is where GPU, Container,
+ * BMC and Services come from now that they are installed rather than bundled.
  */
 export const INTERVAL_GROUPS: Array<{
   label: string
@@ -56,26 +61,6 @@ export const INTERVAL_GROUPS: Array<{
     }
   },
   {
-    label: 'GPU',
-    moduleId: 'gpu',
-    fast: { key: 'gpu', desc: 'nvidia-smi: utilisation, VRAM, temperature, power' }
-  },
-  {
-    label: 'BMC',
-    moduleId: 'bmc',
-    fast: { key: 'bmc', desc: 'Visible management tables and drawer probes' },
-    slow: {
-      key: 'bmc',
-      desc: 'Power-state sweep across configured BMCs (Manual = only on request)'
-    }
-  },
-  {
-    label: 'Container',
-    moduleId: 'container',
-    fast: { key: 'container', desc: 'Docker and Incus containers and their CPU/memory stats' },
-    slow: { key: 'container', desc: 'Image, volume and build cache disk usage (docker system df)' }
-  },
-  {
     label: 'Network',
     moduleId: 'network',
     fast: { key: 'network', desc: 'Interface rates, connections, per-process bandwidth' },
@@ -86,15 +71,6 @@ export const INTERVAL_GROUPS: Array<{
     moduleId: 'disk',
     fast: { key: 'disk', desc: 'Throughput, IOPS, utilisation, per-process I/O' },
     slow: { key: 'storage', desc: 'Mount usage and inodes (df), block device list (lsblk)' }
-  },
-  {
-    label: 'Services (fleet)',
-    moduleId: 'service-fleet',
-    fast: { key: 'service-fleet', desc: 'How often the fleet pages re-read the last sweep result' },
-    slow: {
-      key: 'service-fleet',
-      desc: 'How often every monitored machine is swept over SSH (Manual = only on request)'
-    }
   }
 ]
 

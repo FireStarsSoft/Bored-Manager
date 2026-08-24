@@ -2,7 +2,13 @@
 
 All notable changes to Bored Manager. Each module keeps its own changelog in `modules/<id>/CHANGELOG.md`, because module versions are independent of the app's - and a module developed outside this repository keeps it there instead.
 
-## Unreleased
+## 0.4.2
+
+**GPU, Container, Services and BMC follow OpenWRT out of this repository - and Settings learns where all five live, so nothing has to be looked up by hand.**
+
+- **Four more modules moved out.** GPU, Container, Services and BMC are developed and released at [Bored-Manager-GPU](https://github.com/FireStarsSoft/Bored-Manager-GPU), [-Container](https://github.com/FireStarsSoft/Bored-Manager-Container), [-Services](https://github.com/FireStarsSoft/Bored-Manager-Services) and [-BMC](https://github.com/FireStarsSoft/Bored-Manager-BMC), each on its own cadence, and reach users through Settings → Modules. The app ships four modules from here: Processes, Network, Disk and Sensors - the ones that describe the machine the server is watching, which is what nobody should have to install. Nine test files went with them whole and three more were split, the halves that named a departing module going to its repository and the rest staying here. They run there against a vendored copy of `shared/` and of the app's real module compiler, so the import scope guard is the app's own rather than a second implementation that could disagree.
+- **Nothing is taken away from an install that already has them.** An app update copies back every module folder the new version does not carry, so an install coming from 0.4.0 or 0.4.1 keeps all five at the version and the on/off state they were on, with their per-machine state, rules and history. What changes is where the next update comes from - the module's own repository, offered in Settings, instead of the next app release. A fresh install does not have them until they are installed.
+- **What the app knew about them went with them, except where forgetting it would change behaviour.** The four hand-written Intervals groups and the seven interval-badge tooltips are gone - Settings synthesizes a group from the interval keys an installed module declares. The `bmc` refresh seeds went too, since they only repeated the fallback. The rest stayed on purpose: `refresh['service-fleet']` (`low`), `slowRefresh['service-fleet']` (120), `slowRefresh.container` (300) and the GPU and Container detail-polling switches are deliberate overrides, and dropping them would have made a fresh install re-read the fleet 2.5x, sweep every monitored machine over SSH 2x and ask Docker for disk usage 5x as often as intended - or, for detail polling, take away the collector switch of a module that was installed and running.
 
 **Settings knows where the first-party modules live, and can ask them what they have released.**
 

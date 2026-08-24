@@ -1049,9 +1049,11 @@ export class ModulesHost {
    *
    * An update keeps whatever the user had chosen. A first install follows the
    * manifest's `defaultEnabled`, which is what the flag is documented to mean
-   * and what boot discovery already does - a module that ships off (Container,
-   * Services, BMC and any third-party zip that says so) used to come
-   * up running the moment it was installed through Settings. The installer
+   * and what boot discovery already does - a module whose manifest says off
+   * used to come up running the moment it was installed through Settings.
+   * Every module the app ships now comes up enabled, so this path only ever
+   * answers for an installed one, which is exactly where it matters. The
+   * installer
    * rescans the folder immediately before calling this, so `compiled` holds
    * the manifest that was just written; a manifest that could not be read
    * leaves a stub behind and falls back to enabled, as it did before.

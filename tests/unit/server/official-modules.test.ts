@@ -163,23 +163,14 @@ describe('the built-in list itself', () => {
     expect(new Set(ids).size).toBe(ids.length)
   })
 
-  it('offers nothing the app already ships, bar the ones on their way out', () => {
+  it('offers nothing the app already ships', () => {
     // A module the app both bundles and offers from a repository has two
-    // sources of truth for one folder, releasing on different days. Every id
-    // in the built-in list should end up out of the lock file.
-    //
-    // These four are mid-move: their repositories exist, the app still ships
-    // the folders, and the release that stops shipping them takes them out of
-    // the lock. The first loop is what keeps this honest - dropping a module
-    // from the lock fails this test until its id is deleted from `movingOut`
-    // too, so the rule below gets stricter instead of quietly staying put.
-    const movingOut = ['bmc', 'container', 'gpu', 'service-fleet']
+    // sources of truth for one folder, releasing on different days: the lock
+    // would call the installed copy modified, and the two would drift apart
+    // on whichever of them the user updated last. The move is finished, so
+    // this holds for the whole list with nothing exempted.
     const bundled = Object.keys(lock.modules)
-    for (const id of movingOut) {
-      expect(bundled, `"${id}" has left the lock - drop it from movingOut`).toContain(id)
-    }
     for (const entry of OFFICIAL_MODULES) {
-      if (movingOut.includes(entry.id)) continue
       expect(bundled, `${entry.id} is still bundled with the app`).not.toContain(entry.id)
     }
   })

@@ -8,16 +8,18 @@ Everything except four pages is a module:
 
 | Stays in the app | Is a module |
 |---|---|
-| Overview, Packages, Terminals, Settings | Processes, Network, Disk & storage, Sensors, GPU, Container, Services, BMC — and anything installed, such as OpenWRT |
+| Overview, Packages, Terminals, Settings | Processes, Network, Disk & storage, Sensors — and anything installed, including the first-party GPU, Container, Services, BMC and OpenWRT |
 | The connection layer (local shell / SSH) | |
 | The `system` metrics stream: CPU, memory, machine-wide network and disk rates, load, uptime | |
 | The top-consumers collector that feeds the Overview cards | |
 | The services tracker (what the app itself is running) | |
 | The metrics history on disk, the app updater, the session registry | |
 
-The eight modules the app ships with are **default modules**: recorded in `modules/modules.lock.json` when the release was built. They behave exactly like a module you install yourself, with one difference — if you uninstall one, the app cannot put it back on its own. Container, Services and BMC ship **disabled** (`defaultEnabled: false`); enable them in Settings → Modules.
+The four modules the app ships with — Processes, Network, Disk, Sensors — are **default modules**: recorded in `modules/modules.lock.json` when the release was built. They behave exactly like a module you install yourself, with one difference — if you uninstall one, the app cannot put it back on its own. All four are enabled on a fresh install.
 
-**OpenWRT** used to be a ninth. Since 0.4.1 it is developed and released on its own ([FireStarsSoft/Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT)) and installed like any other module — from `FireStarsSoft/Bored-Manager-OpenWRT`, from its release zip, or from the reviewed catalog once its entry lands there. An app updated from 0.4.0 keeps the copy it already had (see *What an app update does to modules* below), so nothing disappears; it simply stops being replaced by the app's own version and updates from its own repository instead.
+**Five first-party modules are not shipped.** OpenWRT left in 0.4.1; GPU, Container, Services and BMC left in 0.4.2. Each is developed and released in its own repository and installed like any other module — from `FireStarsSoft/Bored-Manager-<name>`, from its release zip, or from the reviewed catalog once its entry lands there. Settings lists all five without being told (see *The list Settings offers*). GPU installs enabled; the other four install **disabled** (`defaultEnabled: false`).
+
+An app updated from an earlier version **keeps the copies it already had** (see *What an app update does to modules* below), at their existing version and on/off state — nothing disappears. What changes is that they stop being replaced by the app's own version and update from their own repository instead.
 
 Two things stay in the app even though they look like they belong to a module, and both are deliberate:
 

@@ -1,21 +1,9 @@
 {
   "version": 1,
   "modules": {
-    "bmc": {
-      "version": "1.0.7",
-      "hash": "98b0b632ca64e1369e0a4ddfc493d6115ecef2521c784a45f70398657306e3ce"
-    },
-    "container": {
-      "version": "3.1.12",
-      "hash": "719756e37b93b9d5ce7826ca0c885b276af82aa334c3d9547b7a380ffc7d2d4d"
-    },
     "disk": {
       "version": "2.1.0",
       "hash": "40f9bbb7e38af5de22484e51f331c4b3e32fbef9ce81073d36cef691368bf6be"
-    },
-    "gpu": {
-      "version": "2.3.6",
-      "hash": "9e32f2d58446fd309abf257d8bb656feb0638f40ed57daa44635f0e96e0fd585"
     },
     "network": {
       "version": "3.1.2",
@@ -28,10 +16,6 @@
     "sensors": {
       "version": "2.1.2",
       "hash": "ae2cd664231b2c6efef601e65b6741dcbdd4acdbe733c4e2a4309d47ab77a65a"
-    },
-    "service-fleet": {
-      "version": "1.1.8",
-      "hash": "7898bcba7497f7d5fdcad14e66348f2066c81f4c7c6aec26fd6f18f8292cdc13"
     }
   }
 }

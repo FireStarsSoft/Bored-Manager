@@ -30,7 +30,7 @@ Not exhaustive — the things that break quietly:
 
 | Area | Check |
 |---|---|
-| First run | Delete `data/`, start: density is auto-detected, five built-in modules appear enabled, Container, Services and BMC are disabled, no "files modified" badge |
+| First run | Delete `data/`, start: density is auto-detected, the four built-in modules appear enabled, no "files modified" badge, and Settings → Modules lists the five first-party repositories without being told |
 | Auth off / on | With auth off, the UI is usable with no login. Enable it (after setting `bored-admin`'s password): `/api/*` is 401 until login; lockout after 5 failures; `./bored-manager unlock` clears it |
 | Enable / disable | Toggle each module: its page and cards appear and disappear at once, and `data/app.log` shows no poller left behind |
 | Reload | Edit a module file, press Reload: the new spec/main runs, no server restart |
@@ -69,7 +69,7 @@ The conversion goes in `normalizeAppSettings()` in `shared/app-settings.ts`:
 
 ### `MODULE_API_VERSION` (`shared/modules.ts`) — **2**
 
-Bump when the contract in `ModuleContext` or `ModuleMainInstance` changes in a way that breaks an existing module, **or** when the renderer half's shape changes (v2 replaced `entries.renderer` with `ui/*.json`). The app refuses any module whose `apiVersion` is not exactly this number, so a bump means **every module has to be updated and repackaged**, including the eight default ones and the separately released [OpenWRT module](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT).
+Bump when the contract in `ModuleContext` or `ModuleMainInstance` changes in a way that breaks an existing module, **or** when the renderer half's shape changes (v2 replaced `entries.renderer` with `ui/*.json`). The app refuses any module whose `apiVersion` is not exactly this number, so a bump means **every module has to be updated and repackaged**: the four default ones here, and the five released separately (table below), each of which needs its own release afterwards.
 
 Adding an optional member to `ModuleContext` is not a breaking change and does not need a bump.
 
@@ -128,9 +128,19 @@ Note the asymmetry: adding a module to the **built-in list** means editing `shar
 
 The archive is packed with a fixed timestamp rather than the clock, so the same source always packs to the same bytes: `npm run pack` in the module repo prints the sha256 a published release must have, and `curl -sL <download> | sha256sum` confirms the entry after the fact. A mismatch is not fatal — the module still installs, the user just gets the `unverified-source` warning — so check it rather than assume it.
 
-**Never add the entry before the release exists.** This repository's `main` *is* the catalog every install reads, so an object pointing at an unpublished asset is a 404 in everyone's Settings → Modules until the release catches up. Until the entry lands, installing from `FireStarsSoft/Bored-Manager-OpenWRT` or from the zip still works - the user just gets the `unverified-source` warning.
+**Never add the entry before the release exists.** This repository's `main` *is* the catalog every install reads, so an object pointing at an unpublished asset is a 404 in everyone's Settings → Modules until the release catches up. Until an entry lands, installing from the repository name or from the zip still works - the user just gets the `unverified-source` warning, and the built-in list still offers the module.
 
-OpenWRT has no entry yet. Once `v1.0.8` is published, this is the object to add, with `sha256` replaced by what the release notes report and `verifiedAt` set to the day it was reviewed:
+**None of the five has an entry yet.** Each one needs its release published first; these are the tags and assets to expect:
+
+| Module | Tag | Release asset |
+|---|---|---|
+| `openwrt` | `v1.0.8` | `openwrt-1.0.8.zip` |
+| `gpu` | `v2.3.7` | `gpu-2.3.7.zip` |
+| `container` | `v3.1.13` | `container-3.1.13.zip` |
+| `service-fleet` | `v1.1.9` | `service-fleet-1.1.9.zip` |
+| `bmc` | `v1.0.8` | `bmc-1.0.8.zip` |
+
+The object to add follows the same shape for all five - `npm run pack` in the module repo prints the `sha256` the published asset must have, `verifiedAt` is the day it was reviewed. OpenWRT as the worked example:
 
 ```json
 {

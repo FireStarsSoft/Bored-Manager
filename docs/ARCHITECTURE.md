@@ -82,7 +82,7 @@ flowchart TB
 | `services/module-updates.ts` | `api.github.com/repos/<repo>/releases/latest` | what each module repository has released (cached 6h in `data/module-updates-cache.json`). Reached only by Check for updates, three requests at a time, and stops asking when GitHub reports its limit spent |
 | `services/users.ts` | `data/users/users.json` | accounts (`bored-admin` is created on first boot) |
 
-Everything else — the process table, network detail, disk detail, sensors, GPU, containers, the systemd fleet (`service-fleet`), BMC — lives in a module. So does anything installed from the catalog, which is developed and released outside this repository: the OpenWRT module is one of those.
+Everything else — the process table, network detail, disk detail, sensors, GPU, containers, the systemd fleet (`service-fleet`), BMC, OpenWRT — lives in a module. The app ships four of them; the other five are first-party but developed and released outside this repository, and arrive by being installed.
 
 ## WebSocket RPC
 

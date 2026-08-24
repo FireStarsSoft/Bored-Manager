@@ -3,17 +3,16 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ModuleActivate, ModuleManifest } from '@shared/modules'
 import { moduleHarness } from '../../helpers/module-harness'
-import bmc from '../../../modules/bmc/main/index'
-import container from '../../../modules/container/main/index'
 import disk from '../../../modules/disk/main/index'
-import gpu from '../../../modules/gpu/main/index'
 import network from '../../../modules/network/main/index'
 import processes from '../../../modules/processes/main/index'
 import sensors from '../../../modules/sensors/main/index'
-import serviceFleet from '../../../modules/service-fleet/main/index'
 
 /**
- * The contract between a module's two halves, for every shipped module.
+ * The contract between a module's two halves, for every module the app ships.
+ * The five that are installed from their own repositories carry a copy of this
+ * file each, since the contract is a property of a module rather than of the
+ * app it happens to be running in.
  *
  * A module is a manifest, a `main/` that registers methods and emits streams,
  * and JSON specs the renderer draws from - three files that nothing forces to
@@ -35,14 +34,10 @@ interface ShippedModule {
 }
 
 const MODULES: ShippedModule[] = [
-  { id: 'bmc', activate: bmc },
-  { id: 'container', activate: container },
   { id: 'disk', activate: disk },
-  { id: 'gpu', activate: gpu },
   { id: 'network', activate: network },
   { id: 'processes', activate: processes },
-  { id: 'sensors', activate: sensors },
-  { id: 'service-fleet', activate: serviceFleet }
+  { id: 'sensors', activate: sensors }
 ]
 
 function moduleDir(id: string): string {

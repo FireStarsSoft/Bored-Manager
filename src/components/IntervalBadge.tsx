@@ -14,21 +14,14 @@ import { cn, formatInterval } from '@/lib/utils'
 const FAST_LABELS: Record<string, string> = {
   system: 'System metrics',
   sensors: 'Sensors',
-  gpu: 'GPU',
-  container: 'Docker and Incus containers',
   processes: 'Processes',
   network: 'Network detail',
-  disk: 'Disk activity',
-  bmc: 'BMC tables & drawer probes',
-  'service-fleet': 'Fleet pages'
+  disk: 'Disk activity'
 }
 
 const SLOW_LABELS: Record<string, string> = {
   storage: 'File systems & devices',
-  container: 'Container disk usage',
-  network: 'Interface inventory',
-  bmc: 'Power-state sweep',
-  'service-fleet': 'Fleet sweep'
+  network: 'Interface inventory'
 }
 
 /**

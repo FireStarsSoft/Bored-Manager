@@ -48,7 +48,7 @@ export function ConnectScreen(): React.JSX.Element | null {
             Bored <span className="text-metric-gpu">Manager</span>
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Monitor Linux processes, network, disk, packages, GPU and containers
+            Monitor Linux processes, network, disk, sensors and packages
           </p>
         </div>
 

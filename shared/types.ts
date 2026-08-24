@@ -818,24 +818,32 @@ export const DEFAULT_SETTINGS: AppSettings = {
   refresh: {
     system: 'normal',
     sensors: 'normal',
+    // GPU and Container ship from their own repositories now, but their keys
+    // stay seeded: the interface requires them, and a fresh install has to
+    // have something to offer before the module that declares the key is
+    // installed. BMC's two entries went with the module because they only
+    // ever repeated the fallback - these do not.
     gpu: 'normal',
     container: 'normal',
     processes: 'normal',
     network: 'normal',
     disk: 'normal',
-    bmc: 'normal',
     // A module-declared refresh key with no default here reads back as
     // `normal` (modules-host's fastIntervalMs), so this entry is not required
     // for service-fleet to poll - it is a deliberate override to `low`,
     // since this tick only re-reads the last sweep from memory; the sweep
-    // itself is on slowRefresh below.
+    // itself is on slowRefresh below. Which is why it outlived the move to a
+    // separate repository: dropping it makes every fresh install re-read 2.5x
+    // as often as intended.
     'service-fleet': 'low'
   },
   slowRefresh: {
     storage: 60,
+    // Same reasoning, and more is at stake down here - these two are what
+    // stop a fresh install from asking Docker for disk usage 5x as often and
+    // sweeping every monitored machine over SSH 2x as often.
     container: 300,
     network: 60,
-    bmc: 60,
     'service-fleet': 120
   },
   overviewWidgets: {},

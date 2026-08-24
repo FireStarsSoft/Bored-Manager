@@ -15,8 +15,16 @@ describe('normalizeAppSettings', () => {
       detailPolling: { network: 'tab', disk: 'tab', overviewTop: 'tab' }
     })
 
-    expect(normalized.refresh.bmc).toBe('normal')
-    expect(normalized.slowRefresh.bmc).toBe(60)
+    expect(normalized.refresh.sensors).toBe('normal')
+    expect(normalized.slowRefresh.network).toBe(60)
+
+    // These keys belong to modules the app no longer ships, and are seeded
+    // anyway: each one is a deliberate override of the fallback, so
+    // losing it would silently make a fresh install poll harder than intended
+    // the moment the module is installed (see DEFAULT_SETTINGS).
+    expect(normalized.refresh['service-fleet']).toBe('low')
+    expect(normalized.slowRefresh['service-fleet']).toBe(120)
+    expect(normalized.slowRefresh.container).toBe(300)
     expect(normalized.detailPolling).toMatchObject({
       gpu: 'always',
       sensors: 'always',

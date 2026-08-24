@@ -13,8 +13,17 @@ jobs:
         with:
           node-version: 20
           cache: npm
+      # Plain YAML scalars keep backslashes literal, so escaping the inner
+      # quotes here reached bash as `require(` outside any quoting - a syntax
+      # error that failed the job before it could compare anything. A block
+      # scalar keeps the shell quoting readable and reports the mismatch.
       - name: Verify tag matches package version
-        run: test "$GITHUB_REF_NAME" = "v$(node -p \"require('./package.json').version\")"
+        run: |
+          VERSION="$(node -p 'require("./package.json").version')"
+          test "$GITHUB_REF_NAME" = "v$VERSION" || {
+            echo "tag $GITHUB_REF_NAME does not match package.json version $VERSION" >&2
+            exit 1
+          }
       - run: npm ci
       # A tag publishes straight from this job, so everything main's CI would
       # have rejected has to be rejected here too - a build that does not

@@ -208,11 +208,14 @@ export class UpdaterService {
         notes: release?.notes
       }
     }
+    // No fallbackUrl here: it is documented as "when there is no matching
+    // asset", the renderer only reads it when assetUrl is missing, and
+    // resolving it costs a second unauthenticated API call that throws on a
+    // 403 - which threw away a release we had already resolved.
     return {
       currentVersion: appVersion(),
       latestVersion: release.version || null,
       assetUrl: release.url,
-      fallbackUrl: await defaultBranchZipUrl(name),
       notes: release.notes
     }
   }

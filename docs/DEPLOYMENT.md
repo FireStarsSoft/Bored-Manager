@@ -35,7 +35,7 @@ A zip created on Linux keeps the `+x` bit, so `./install.sh` runs straight away.
 | `assets/` | `icon.png` |
 | `docs/` | this documentation |
 | `server/` | Express + WebSocket RPC |
-| `modules/` | the nine built-in modules and `modules.lock.json` |
+| `modules/` | the eight built-in modules and `modules.lock.json` |
 | `registry/` | `modules.json` (community catalog) |
 | `scripts/` | `package.sh`, `update.sh`, `bored-manager.service`, `seed-settings.ts`, module tooling, `licenses.mjs` |
 | `shared/`, `src/` | shared code and the renderer |

@@ -1035,7 +1035,7 @@ export class ModulesHost {
    * An update keeps whatever the user had chosen. A first install follows the
    * manifest's `defaultEnabled`, which is what the flag is documented to mean
    * and what boot discovery already does - a module that ships off (Container,
-   * Services, BMC, OpenWRT, and any third-party zip that says so) used to come
+   * Services, BMC and any third-party zip that says so) used to come
    * up running the moment it was installed through Settings. The installer
    * rescans the folder immediately before calling this, so `compiled` holds
    * the manifest that was just written; a manifest that could not be read

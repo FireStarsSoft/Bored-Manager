@@ -20,7 +20,6 @@ const FAST_LABELS: Record<string, string> = {
   network: 'Network detail',
   disk: 'Disk activity',
   bmc: 'BMC tables & drawer probes',
-  openwrt: 'Router status & binding engine',
   'service-fleet': 'Fleet pages'
 }
 
@@ -29,7 +28,6 @@ const SLOW_LABELS: Record<string, string> = {
   container: 'Container disk usage',
   network: 'Interface inventory',
   bmc: 'Power-state sweep',
-  openwrt: 'Log scan & self-heal',
   'service-fleet': 'Fleet sweep'
 }
 

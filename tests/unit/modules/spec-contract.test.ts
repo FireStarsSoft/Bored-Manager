@@ -8,7 +8,6 @@ import container from '../../../modules/container/main/index'
 import disk from '../../../modules/disk/main/index'
 import gpu from '../../../modules/gpu/main/index'
 import network from '../../../modules/network/main/index'
-import openwrt from '../../../modules/openwrt/main/index'
 import processes from '../../../modules/processes/main/index'
 import sensors from '../../../modules/sensors/main/index'
 import serviceFleet from '../../../modules/service-fleet/main/index'
@@ -41,7 +40,6 @@ const MODULES: ShippedModule[] = [
   { id: 'disk', activate: disk },
   { id: 'gpu', activate: gpu },
   { id: 'network', activate: network },
-  { id: 'openwrt', activate: openwrt },
   { id: 'processes', activate: processes },
   { id: 'sensors', activate: sensors },
   { id: 'service-fleet', activate: serviceFleet }

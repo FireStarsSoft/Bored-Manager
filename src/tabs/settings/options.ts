@@ -70,12 +70,6 @@ export const INTERVAL_GROUPS: Array<{
     }
   },
   {
-    label: 'OpenWRT',
-    moduleId: 'openwrt',
-    fast: { key: 'openwrt', desc: 'Router status and the always-on WAN binding engine' },
-    slow: { key: 'openwrt', desc: 'PPPoE log scan, UCI map verification and self-heal' }
-  },
-  {
     label: 'Container',
     moduleId: 'container',
     fast: { key: 'container', desc: 'Docker and Incus containers and their CPU/memory stats' },

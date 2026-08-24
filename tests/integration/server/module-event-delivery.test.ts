@@ -78,8 +78,8 @@ const GATED_ID = 'evt-gated'
 /** Reads a detail-polling gate that says 'always'. */
 const OPEN_ID = 'evt-open'
 /**
- * Never asks for a detail-polling mode at all - the shape service-fleet, BMC
- * and OpenWRT have. Their pushes are job progress from background work, which
+ * Never asks for a detail-polling mode at all - the shape service-fleet and
+ * BMC have. Their pushes are job progress from background work, which
  * is exactly what must not be filtered on the guess that nobody is looking.
  */
 const QUIET_ID = 'evt-quiet'

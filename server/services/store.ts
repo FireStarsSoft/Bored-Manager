@@ -172,6 +172,8 @@ export function hardenDataPermissions(): void {
       for (const name of readdirSync(usersRoot)) {
         const conn = join(usersRoot, name, 'connections.json')
         if (existsSync(conn)) chmodQuiet(conn, 0o600)
+        const lastMachines = join(usersRoot, name, 'last-machines.json')
+        if (existsSync(lastMachines)) chmodQuiet(lastMachines, 0o600)
       }
     } catch {
       /* same */
@@ -530,6 +532,57 @@ interface StoredConnection extends SavedConnection {
 }
 
 /**
+ * A saved-connections file, checked before anything treats it as a list. This
+ * server writes it, but it also survives upgrades from the Electron build and
+ * is a plain file somebody can edit; every function in this section maps over
+ * the result, so a document that is not an array used to surface as
+ * "list.map is not a function" from `conn:list`, `conn:save` and connect
+ * itself - the Connect screen blank with nothing saying why. Refusing it here
+ * hands the file to the `.bak` recovery in readPrivateJson first, and only
+ * then reports which entry is wrong.
+ */
+function connectionsDocument(value: unknown): StoredConnection[] {
+  if (!Array.isArray(value)) throw new Error('saved connections must be a JSON array')
+  return value.map((entry, index) => {
+    const at = `connection ${index + 1}`
+    if (!isRecord(entry)) throw new Error(`${at} must be an object`)
+    const id = entry['id']
+    const host = entry['host']
+    const user = entry['username']
+    const port = entry['port']
+    if (typeof id !== 'string' || !id) throw new Error(`${at} has no id`)
+    if (typeof host !== 'string' || !host) throw new Error(`${at} has no host`)
+    if (typeof user !== 'string' || !user) throw new Error(`${at} has no username`)
+    if (
+      !isFiniteNumber(port) ||
+      !Number.isInteger(port) ||
+      port < 1 ||
+      port > 65_535
+    ) {
+      throw new Error(`${at} has an invalid port`)
+    }
+    const label = entry['label']
+    const password = entry['encryptedPassword']
+    const sudoPassword = entry['encryptedSudoPassword']
+    return {
+      id,
+      // The Electron build did not always write one, and an entry with no
+      // name is still a machine somebody saved.
+      label: typeof label === 'string' && label ? label : id,
+      host,
+      port,
+      username: user,
+      // Every reader recomputes this from the ciphertext (see listConnections)
+      // because only `decrypt` knows whether this build can open it, so what
+      // the file claims is not worth carrying forward.
+      hasSavedPassword: false,
+      ...(typeof password === 'string' ? { encryptedPassword: password } : {}),
+      ...(typeof sudoPassword === 'string' ? { encryptedSudoPassword: sudoPassword } : {})
+    }
+  })
+}
+
+/**
  * Saved connections belong to the account that saved them: two people using
  * the same WebUI should not see each other's machines, and deleting an account
  * takes its list with it.
@@ -539,7 +592,7 @@ function userConnectionsFile(username: string): string {
 }
 
 function readConnections(username: string): StoredConnection[] {
-  return readJson<StoredConnection[]>(userConnectionsFile(username), [])
+  return readJson(userConnectionsFile(username), [], connectionsDocument)
 }
 
 function writeConnections(username: string, list: StoredConnection[]): void {
@@ -619,18 +672,6 @@ export function rememberConnection(
   writeConnections(owner, list.slice(0, 15))
 }
 
-export function getSavedCredentials(
-  username: string,
-  id: string
-): { password?: string; sudoPassword?: string } | null {
-  const found = readConnections(username).find((c) => c.id === id)
-  if (!found) return null
-  return {
-    password: decrypt(found.encryptedPassword),
-    sudoPassword: decrypt(found.encryptedSudoPassword)
-  }
-}
-
 /** Rebuild a connect request without exposing saved secrets to the browser. */
 export function getSavedConnectionConfig(
   username: string,
@@ -660,6 +701,72 @@ export function deleteConnection(username: string, id: string): void {
   )
 }
 
+// ---------- Reconnect-on-start ----------
+
+/**
+ * A target that was live in the pool, recorded so it can be redialled the
+ * next time the server starts (see ipc.ts's reconnectOnStart). No secret ever
+ * lands here: local needs none, and an SSH entry is looked back up in
+ * connections.json by the same id at reconnect time - so this is only worth
+ * acting on for an entry that also has a saved password there.
+ */
+export interface LastMachine {
+  mode: 'local' | 'ssh'
+  host?: string
+  port?: number
+  username?: string
+}
+
+function lastMachinesFile(username: string): string {
+  return join(userDataDir(username), 'last-machines.json')
+}
+
+function lastMachineKey(machine: LastMachine): string {
+  return machine.mode === 'local' ? 'local' : `${machine.username}@${machine.host}:${machine.port}`
+}
+
+/** Same defensive shape as connectionsDocument: a bad file becomes an empty list, not a crash. */
+function lastMachinesDocument(value: unknown): LastMachine[] {
+  if (!Array.isArray(value)) return []
+  const out: LastMachine[] = []
+  for (const entry of value) {
+    if (!isRecord(entry)) continue
+    if (entry['mode'] === 'local') {
+      out.push({ mode: 'local' })
+      continue
+    }
+    const host = entry['host']
+    const user = entry['username']
+    const port = entry['port']
+    if (entry['mode'] === 'ssh' && typeof host === 'string' && typeof user === 'string' && isFiniteNumber(port)) {
+      out.push({ mode: 'ssh', host, port, username: user })
+    }
+  }
+  return out
+}
+
+export function readLastMachines(username: string): LastMachine[] {
+  return readJson(lastMachinesFile(username), [], lastMachinesDocument)
+}
+
+/** Called whenever `owner` connects a target - moves it to the front, deduped by identity. */
+export function rememberLastMachine(owner: string, machine: LastMachine): void {
+  const key = lastMachineKey(machine)
+  const list = readLastMachines(owner).filter((m) => lastMachineKey(m) !== key)
+  list.unshift(machine)
+  mkdirSync(userDataDir(owner), { recursive: true })
+  writeJson(lastMachinesFile(owner), list.slice(0, 15))
+}
+
+/** Called when `owner` disconnects a target on purpose - it should not come back on its own. */
+export function forgetLastMachine(owner: string, machine: LastMachine): void {
+  const key = lastMachineKey(machine)
+  writeJson(
+    lastMachinesFile(owner),
+    readLastMachines(owner).filter((m) => lastMachineKey(m) !== key)
+  )
+}
+
 /**
  * One-off move of the single pre-auth connection list into the default
  * account's folder. The saved passwords cannot come along: they were sealed
@@ -672,7 +779,7 @@ export function migrateLegacyConnections(): string | null {
   const target = userConnectionsFile(DEFAULT_USERNAME)
   try {
     if (!existsSync(target)) {
-      const kept = readJson<StoredConnection[]>(legacy, []).map((c) => ({
+      const kept = readJson(legacy, [] as StoredConnection[], connectionsDocument).map((c) => ({
         ...c,
         encryptedPassword: isEncrypted(c.encryptedPassword) ? c.encryptedPassword : undefined,
         encryptedSudoPassword: isEncrypted(c.encryptedSudoPassword)

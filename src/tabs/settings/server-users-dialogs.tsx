@@ -17,7 +17,6 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { errorMessage } from '@/lib/utils'
 
 export function dateLabel(ms: number | null): string {
   if (!ms) return 'never'
@@ -117,7 +116,7 @@ export function PasswordDialog({
   onOpenChange: (open: boolean) => void
   onSubmit: (password: string) => Promise<void>
 }): React.JSX.Element {
-  const showNotice = useApp((s) => s.showNotice)
+  const noticeError = useApp((s) => s.noticeError)
   const [first, setFirst] = React.useState('')
   const [second, setSecond] = React.useState('')
   const [busy, setBusy] = React.useState(false)
@@ -136,7 +135,7 @@ export function PasswordDialog({
       await onSubmit(first)
       onOpenChange(false)
     } catch (err) {
-      showNotice('error', errorMessage(err))
+      noticeError(err)
     } finally {
       setBusy(false)
     }

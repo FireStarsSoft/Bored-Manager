@@ -64,8 +64,8 @@ const ROW_HEIGHT = 26
 export function TableBlockView({ block, ctx }: { block: TableBlock; ctx: BlockCtx }): React.JSX.Element {
   return (
     <BlockData moduleId={ctx.moduleId} source={block.source} opts={ctx}>
-      {({ value, refetch }) => (
-        <TableBlockContent block={block} ctx={ctx} value={value} refetch={refetch} />
+      {({ value, refetch, error }) => (
+        <TableBlockContent block={block} ctx={ctx} value={value} refetch={refetch} error={error} />
       )}
     </BlockData>
   )
@@ -75,12 +75,14 @@ function TableBlockContent({
   block,
   ctx,
   value,
-  refetch
+  refetch,
+  error
 }: {
   block: TableBlock
   ctx: BlockCtx
   value: unknown
   refetch: () => void
+  error?: string
 }): React.JSX.Element {
   const rows = React.useMemo<Row[]>(() => (Array.isArray(value) ? (value as Row[]) : []), [value])
   const idKey = block.rowKey ?? block.columns[0]?.key ?? 'id'
@@ -95,6 +97,15 @@ function TableBlockContent({
   // drawer keeps tracking that row's own live updates instead of freezing on a click-time snapshot.
   const [detailKey, setDetailKey] = React.useState<string | null>(null)
   const lastDetailRowRef = React.useRef<Row | null>(null)
+
+  // A row selected or opened on one machine means nothing on another - same-named
+  // rows are common (cloned containers, mirrored units) and a stale selection here
+  // is a bulk action running against the wrong machine's resources.
+  React.useEffect(() => {
+    setDetailKey(null)
+    lastDetailRowRef.current = null
+    setSelection(new Set())
+  }, [ctx.machineId])
 
   React.useEffect(() => setCollapsed(new Set()), [groupModeId])
 
@@ -117,13 +128,25 @@ function TableBlockContent({
   // A tick survives filtering and re-sorting but not the row going away, so the
   // selection is intersected with what is on screen now rather than pruned in an
   // effect - a bulk action can then never name a container that has since gone.
+  // The map is keyed by the string form because that is what a tick can carry
+  // through the DOM, but it holds the value the row actually had: a module that
+  // keys its rows by pid declares a number, and handing back "1234" makes every
+  // strict comparison on the other side miss.
   const liveKeys = React.useMemo(
-    () => (block.selectable ? new Set(rows.map((r) => String(r[idKey]))) : null),
+    () =>
+      block.selectable
+        ? new Map<string, unknown>(rows.map((r) => [String(r[idKey]), r[idKey]]))
+        : null,
     [block.selectable, rows, idKey]
   )
   const selectedKeys = React.useMemo(
     () => (liveKeys ? [...selection].filter((key) => liveKeys.has(key)) : []),
     [liveKeys, selection]
+  )
+  /** The same selection in the rows' own types, which is what a module is sent. */
+  const selectedRawKeys = React.useMemo(
+    () => selectedKeys.map((key) => liveKeys?.get(key) ?? key),
+    [selectedKeys, liveKeys]
   )
   const filteredKeys = React.useMemo(
     () => (block.selectable ? filtered.map((r) => String(r[idKey])) : []),
@@ -347,7 +370,7 @@ function TableBlockContent({
               key={i}
               action={action}
               moduleId={ctx.moduleId}
-              leadingArgs={[selectedKeys]}
+              leadingArgs={[selectedRawKeys]}
               onDone={() => {
                 setSelection(new Set())
                 refetch()
@@ -493,8 +516,14 @@ function TableBlockContent({
               )}
               {tableRows.length === 0 && (
                 <TableRow className="hover:bg-transparent">
-                  <TableCell colSpan={colCount} className="py-6 text-center text-muted-foreground">
-                    {block.emptyText ?? 'Nothing to show'}
+                  <TableCell
+                    colSpan={colCount}
+                    className={cn(
+                      'py-6 text-center',
+                      error ? 'text-destructive' : 'text-muted-foreground'
+                    )}
+                  >
+                    {error ?? block.emptyText ?? 'Nothing to show'}
                   </TableCell>
                 </TableRow>
               )}

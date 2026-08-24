@@ -309,15 +309,14 @@ export interface DockerInspect {
   imageId: string
   command: string
   /**
-   * Pre-formatted for display ("" = no usable timestamp) - a block's
-   * `format` has no date/time kind, and a `keyValue` row cannot run
-   * `Date(ms).toLocaleString()` itself. Rendered with the server's own
-   * locale/timezone rather than the viewer's, since this is computed once
-   * here instead of in the browser.
+   * Epoch ms, or null when Docker reported no usable timestamp. Left raw
+   * rather than pre-formatted: the `docker.json` keyValue rows for these
+   * carry `format: 'datetime'`, so it renders in the viewer's own
+   * locale/timezone instead of whatever this server happens to be set to.
    */
-  createdAt: string
-  startedAt: string
-  finishedAt: string
+  createdAt: number | null
+  startedAt: number | null
+  finishedAt: number | null
   state: string
   exitCode: number | null
   restartCount: number
@@ -429,7 +428,7 @@ export interface ProcessInfo {
   rssBytes: number
   stat: string
   etime: string
-  comm: string
+  /** The full command line. There is no `comm` beside it - see LIST_CMD in modules/processes/main/service.ts. */
   args: string
 }
 
@@ -692,7 +691,21 @@ export type SlowRefreshTarget = string
  */
 export const SETTINGS_VERSION = 7
 
-/** Network boundary of the WebUI. Changing any field needs a restart. */
+/**
+ * Sent once, right when a socket opens (before the client has asked for
+ * anything). `now` is the server's own `Date.now()` at that instant, which
+ * the client compares against its own clock to learn `serverOffset`
+ * (src/lib/clock.ts) - the only way it can tell a `formatDuration`/`formatAge`
+ * on a server-issued timestamp not to drift when the two clocks disagree.
+ */
+export interface HelloPayload {
+  version: string
+  buildTime: string
+  settingsVersion: number
+  now: number
+}
+
+/** Network boundary of the WebUI. Changing port/host/allowedHosts/trustProxy needs a restart. */
 export interface ServerSettings {
   port: number
   host: string
@@ -700,6 +713,14 @@ export interface ServerSettings {
   allowedHosts: string[]
   /** Trust forwarding headers only from a reverse proxy on loopback. */
   trustProxy: boolean
+  /**
+   * Redial every machine that was connected when the server last stopped, as
+   * soon as it starts again - local unconditionally, SSH only where a
+   * password was saved. Off by default: an unattended reconnect to a remote
+   * host is a choice, not a given. Takes effect on the next start, not this
+   * one, so it is not part of serverSettingsChanged's restart prompt.
+   */
+  reconnectOnStart: boolean
 }
 
 export type SessionIdleUnit = 'minute' | 'hour' | 'day'
@@ -804,10 +825,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
     disk: 'normal',
     bmc: 'normal',
     openwrt: 'normal',
-    // A module-declared key with no default reads back as `paused`
-    // (modules-host's fastIntervalMs), so a module that ships with the app has
-    // to have its key here or it never polls. This one only re-reads the last
-    // sweep from memory; the sweep itself is on slowRefresh below.
+    // A module-declared refresh key with no default here reads back as
+    // `normal` (modules-host's fastIntervalMs), so this entry is not required
+    // for service-fleet to poll - it is a deliberate override to `low`,
+    // since this tick only re-reads the last sweep from memory; the sweep
+    // itself is on slowRefresh below.
     'service-fleet': 'low'
   },
   slowRefresh: {
@@ -844,7 +866,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     port: 8686,
     host: '0.0.0.0',
     allowedHosts: [],
-    trustProxy: false
+    trustProxy: false,
+    reconnectOnStart: false
   },
   auth: {
     enabled: false,
@@ -929,7 +952,13 @@ export interface NetConnection {
 }
 
 export interface ProcNetUsage {
-  pid: number
+  /**
+   * null on the one row that stands for every socket with no owning process
+   * (another user's without sudo, or a kernel-side one). It is not a process
+   * and must not be offered as one - a row action whose `argsFromRow` lands
+   * on null is not rendered (src/modules/action-runner.tsx).
+   */
+  pid: number | null
   process: string
   connections: number
   /** bytes per second (TCP-derived) */
@@ -969,6 +998,8 @@ export interface NetGeneralInfo {
 
 export interface NetworkSnapshot {
   t: number
+  /** When the cached interface inventory (addresses, link speed, gateway, DNS) was last read. */
+  inventoryAt: number
   /** true when ss ran with root (process info visible for every socket) */
   sudo: boolean
   totalRxRate: number
@@ -1083,6 +1114,13 @@ export interface PackageHistoryEntry {
 
 export interface PackagesOverview {
   manager: PackageManager
+  /**
+   * The manager probe did not finish (timeout, dead channel), so `manager`
+   * here reads 'none' but means *unknown*: nothing was cached and asking
+   * again re-probes. The page offers a retry instead of the terminal "no
+   * supported package manager" card.
+   */
+  probeFailed?: boolean
   installedCount: number
   upgradableCount: number
   /** unix ms of the last package list update, null when unknown */
@@ -1167,7 +1205,10 @@ export interface UpdateRepoInfo {
   notes?: string
 }
 
-/** Written by the update script and shown once on the next start. */
+/**
+ * Written by the update script. Read once at the next start and pushed to
+ * every browser that connects until one of them acknowledges it.
+ */
 export interface UpdateResult {
   ok: boolean
   version?: string
@@ -1187,6 +1228,23 @@ export interface TerminalInfo {
   machineId: string
   title: string
   preset: TerminalPreset
+}
+
+/**
+ * What a view that has just mounted is handed to catch up on a shell that was
+ * running without it, and how far through the output stream that text reaches.
+ *
+ * `seq` is what makes the replay safe to write. A view subscribes to
+ * `term:data` and asks for the replay in the same breath, so whatever the
+ * shell writes in between is in both - and the two do not even arrive in a
+ * fixed order, since a reply goes straight out to the socket while an event
+ * waits in a queue behind an authorization check. Every event carries the same
+ * counter, so the view can tell which of them this text already contains.
+ */
+export interface TerminalReplay {
+  text: string
+  /** The `term:data` sequence number this text already includes. */
+  seq: number
 }
 
 // ---------- Services tracker ----------
@@ -1226,7 +1284,11 @@ export interface ServiceEntry {
    * much of the poller's own budget its tick is using.
    */
   estCostPct?: number
-  /** % - present on `self`, and on any stream/shell entry with a pid */
+  /**
+   * % - always on `self`; on a stream/shell entry only when that tick's `ps`
+   * sweep managed to sample its pid. An entry the server still holds open is
+   * listed either way (services-tracker.ts checks the pid, not the sweep).
+   */
   cpu?: number
   memBytes?: number
 }

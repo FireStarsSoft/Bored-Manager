@@ -20,15 +20,18 @@ import type {
   SystemSnapshot,
   TerminalInfo,
   TerminalPreset,
+  TerminalReplay,
   TopConsumersSnapshot,
   UpdateRepoInfo,
   UpdateResult,
   UpdateState,
   UserAccount
 } from '@shared/types'
-import type { ModuleCatalog, ModuleDescriptor, ModuleInstallState } from '@shared/modules'
+import type { SettingsPatch } from '@shared/app-settings'
+import type { ModuleCatalog, ModuleDescriptor, ModuleDocs, ModuleInstallState } from '@shared/modules'
 import type { ModuleSpecsEntry } from '@shared/module-ui'
 import type { Api, AppInfo, SavedSettings } from './api'
+import type { HelloPayload } from '@shared/types'
 import type { WsClient } from './ws-client'
 
 /**
@@ -73,9 +76,6 @@ export function createWsApi(client: WsClient): Api {
   const on = <T>(channel: string, cb: (payload: T) => void): (() => void) =>
     client.on(channel, (payload) => cb(payload as T))
 
-  // The host's platform and version never change while the page is open.
-  let info: Promise<AppInfo> | null = null
-
   return {
     connection: {
       connect: (cfg: ConnectionConfig) => invoke<ConnectionResult>('conn:connect', cfg),
@@ -84,8 +84,6 @@ export function createWsApi(client: WsClient): Api {
       disconnect: (machineId: string) => invoke<OkResult>('conn:disconnect', machineId),
       status: () => invoke<MachineStatus[]>('conn:status'),
       listSaved: () => invoke<SavedConnection[]>('conn:list'),
-      getCredentials: (id: string) =>
-        invoke<{ password?: string; sudoPassword?: string } | null>('conn:credentials', id),
       deleteSaved: (id: string) => invoke<SavedConnection[]>('conn:delete', id),
       onLost: (cb: (payload: { machineId: string }) => void) => on('push:conn-lost', cb),
       onStatus: (cb: (machines: MachineStatus[]) => void) => on('push:conn-status', cb)
@@ -104,10 +102,9 @@ export function createWsApi(client: WsClient): Api {
       query: (
         machineId: string,
         stream: HistoryStream,
-        fromMs: number,
-        toMs: number,
+        windowSec: number,
         maxPoints?: number
-      ) => invoke<HistoryPoint[]>('history:query', machineId, stream, fromMs, toMs, maxPoints),
+      ) => invoke<HistoryPoint[]>('history:query', machineId, stream, windowSec, maxPoints),
       stats: () => invoke<HistoryStats>('history:stats'),
       flush: () => invoke<HistoryStats>('history:flush'),
       purge: () => invoke<HistoryStats>('history:purge'),
@@ -143,21 +140,23 @@ export function createWsApi(client: WsClient): Api {
         customCommand?: string
       ) => invoke<TerminalInfo | OkResult>('term:create', machineId, preset, cols, rows, customCommand),
       list: () => invoke<TerminalInfo[]>('term:list'),
-      buffer: (id: string) => invoke<string>('term:buffer', id),
+      buffer: (id: string) => invoke<TerminalReplay>('term:buffer', id),
       write: (id: string, data: string) => client.send('term:write', id, data),
       resize: (id: string, cols: number, rows: number) =>
         client.send('term:resize', id, cols, rows),
       dispose: (id: string) => invoke<void>('term:dispose', id),
-      onData: (cb: (p: { id: string; data: string }) => void) => on('term:data', cb),
+      onData: (cb: (p: { id: string; data: string; seq: number }) => void) => on('term:data', cb),
       onExit: (cb: (p: { id: string }) => void) => on('term:exit', cb)
     },
 
     settings: {
       get: () => invoke<AppSettings>('settings:get'),
       set: (s: AppSettings) => invoke<SavedSettings>('settings:set', s),
+      patch: (patch: SettingsPatch) => invoke<SavedSettings>('settings:patch', patch),
       export: () => downloadUrl('/api/settings/export'),
       import: (file: File) =>
-        postFile<OkResult & { settings?: AppSettings }>('/api/settings/import', file)
+        postFile<OkResult & { settings?: AppSettings }>('/api/settings/import', file),
+      onChanged: (cb: (settings: AppSettings) => void) => on('push:settings', cb)
     },
 
     update: {
@@ -168,11 +167,13 @@ export function createWsApi(client: WsClient): Api {
       cancel: () => invoke<UpdateState>('update:cancel'),
       apply: () => invoke<OkResult>('update:apply'),
       consumeResult: () => invoke<UpdateResult | null>('update:consumeResult'),
-      onState: (cb: (s: UpdateState) => void) => on('push:update', cb)
+      onState: (cb: (s: UpdateState) => void) => on('push:update', cb),
+      onResult: (cb: (result: UpdateResult) => void) => on('push:update-result', cb)
     },
 
     modules: {
       list: () => invoke<ModuleDescriptor[]>('modules:list'),
+      docs: (id: string) => invoke<ModuleDocs>('modules:docs', id),
       specs: () => invoke<ModuleSpecsEntry[]>('modules:specs'),
       setEnabled: (id: string, enabled: boolean) =>
         invoke<ModuleDescriptor[]>('modules:setEnabled', id, enabled),
@@ -185,6 +186,9 @@ export function createWsApi(client: WsClient): Api {
         invoke<ModuleInstallState>('modules:install', confirmationToken),
       uninstall: (id: string) => invoke<ModuleInstallState>('modules:uninstall', id),
       cancel: () => invoke<ModuleInstallState>('modules:cancel'),
+      recover: () => invoke<ModuleInstallState>('modules:recover'),
+      discardTransaction: (transactionId: string) =>
+        invoke<ModuleInstallState>('modules:discardTransaction', transactionId),
       onInstallState: (cb: (s: ModuleInstallState) => void) => on('push:modules', cb),
       onListChanged: (cb: (list: ModuleDescriptor[]) => void) => on('push:modules-list', cb),
       catalog: () => invoke<ModuleCatalog>('modules:catalog'),
@@ -192,6 +196,10 @@ export function createWsApi(client: WsClient): Api {
 
       invoke: <T>(machineId: string, moduleId: string, method: string, args: unknown[]) =>
         invoke<T>(`module:${moduleId}:invoke:${method}`, machineId, ...args),
+      logsStart: (machineId: string, moduleId: string, startMethod: string, stopMethod: string, args: unknown[]) =>
+        invoke<unknown>('module:logs:start', machineId, moduleId, startMethod, stopMethod, args),
+      logsStop: (machineId: string, moduleId: string, stopMethod: string, args: unknown[]) =>
+        invoke<void>('module:logs:stop', machineId, moduleId, stopMethod, args),
       onEvent: <T>(
         moduleId: string,
         event: string,
@@ -201,11 +209,12 @@ export function createWsApi(client: WsClient): Api {
     },
 
     app: {
-      info: () => {
-        info ??= invoke<AppInfo>('app:info')
-        return info
-      },
-      restart: () => invoke<void>('app:restart')
+      // version can change under a page that stays open across an update, so
+      // this is never cached - see push:hello/__APP_VERSION__ in store.ts for
+      // the reload prompt that actually reacts to that.
+      info: () => invoke<AppInfo>('app:info'),
+      restart: () => invoke<void>('app:restart'),
+      onHello: (cb: (payload: HelloPayload) => void) => on('push:hello', cb)
     },
 
     auth: {

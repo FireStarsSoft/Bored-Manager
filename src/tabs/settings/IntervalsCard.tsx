@@ -2,7 +2,7 @@ import * as React from 'react'
 import { useApp } from '@/state/store'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { SelectField } from '@/components/select-field'
-import { INTERVAL_GROUPS, SLOW_OPTIONS, SPEED_OPTIONS } from './options'
+import { extraIntervalGroups, INTERVAL_GROUPS, SLOW_OPTIONS, SPEED_OPTIONS } from './options'
 
 /**
  * How often each category is read. A group whose module is switched off is left
@@ -13,12 +13,14 @@ export function IntervalsCard(): React.JSX.Element {
   const settings = useApp((s) => s.settings)
   const updateSettings = useApp((s) => s.updateSettings)
   const enabledModules = useApp((s) => s.enabledModules)
+  const modules = useApp((s) => s.modules)
 
   if (!settings) return <></>
 
-  const groups = INTERVAL_GROUPS.filter(
-    (g) => !g.moduleId || enabledModules.includes(g.moduleId)
-  )
+  const groups = [
+    ...INTERVAL_GROUPS.filter((g) => !g.moduleId || enabledModules.includes(g.moduleId)),
+    ...extraIntervalGroups(modules.filter((m) => enabledModules.includes(m.manifest.id)))
+  ]
 
   return (
     <Card>

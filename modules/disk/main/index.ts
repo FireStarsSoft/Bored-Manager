@@ -27,7 +27,13 @@ const activate: ModuleActivate = (ctx) => {
     applyPollers() {
       const fast = ctx.fastIntervalMs('disk')
       const mode = ctx.detailMode('disk')
-      const wantDetail = mode === 'always' || (mode === 'tab' && ctx.tabActive)
+      // Not `tabActive`: the File systems page and the Overview card both read
+      // only the slow `storage` stream, and this poller's per-process half is
+      // a walk of every /proc/<pid>/io on the target. Only the Devices page
+      // shows what it collects, so only that page should pay for it.
+      const wantDetail =
+        mode === 'always' ||
+        (mode === 'tab' && (ctx.streamActive('snapshot') || ctx.streamActive('series')))
       if (ctx.connected && wantDetail && fast > 0) disk.poller.start(fast)
       else disk.poller.stop()
 
@@ -40,7 +46,9 @@ const activate: ModuleActivate = (ctx) => {
       if (slowSec > 0) storage.poller.start(slowSec * 1000)
       else if (!storage.latest) {
         // "Manual only": still take one reading so the tables are never empty.
-        void storage.refreshNow()
+        // Nothing awaits it, so it has to own its own failure - a rejection
+        // from a disable that lands mid-`df` used to end the server process.
+        void storage.refreshNow().catch(() => undefined)
       }
     },
     reset() {

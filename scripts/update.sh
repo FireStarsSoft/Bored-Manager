@@ -8,9 +8,9 @@
 #   1. wait for the app process to disappear
 #   2. rename the whole app folder to <name>.update-backup-<timestamp>
 #   3. copy the verified new version into the original path
-#   4. restore data/connections.json, data/user-settings/, data/module-data/
-#      and data/known-hosts.json from the backup (the app migrates a settings
-#      file written by an older version)
+#   4. restore data/connections.json, data/user-settings/, data/module-data/,
+#      data/known-hosts.json and data/sessions/ from the backup (the app
+#      migrates a settings file written by an older version)
 #   5. restore the modules the user installed themselves - the ones in the
 #      backup that the new version does not ship
 #   6. install.sh --repair  (npm install + build + chmod run.sh)
@@ -50,7 +50,11 @@ log() {
     local line
     line="[$(date '+%H:%M:%S')] $1"
     echo "$line"
-    echo "$line" >> "$LOG_FILE" 2>/dev/null || true
+    # Grouped so a gone $LOG_FILE directory - remove_workspace has already run
+    # by the time start_app() logs its own result - is a redirection failure
+    # inside the group, not one bash reports before the trailing 2>/dev/null
+    # of an ungrouped command would even apply.
+    { echo "$line" >> "$LOG_FILE"; } 2>/dev/null || true
 }
 
 notify() {
@@ -94,6 +98,19 @@ write_result() {
   "quarantined": $qjson
 }
 EOF
+}
+
+# $SCRIPT_DIR is this script's own private staging folder (mkdtemp'd by the app
+# as "bored-manager-update-XXXXXX" and holding update.zip, this copy of
+# update.sh, and update.log) - not $STAGING_DIR, which is only the unpacked new
+# version inside it. write_result() has already copied the log into the app's
+# own data dir by the time this runs, so nothing here is lost. The prefix check
+# is what makes it safe to call even when update.sh is run by hand from a real
+# checkout, where $SCRIPT_DIR is a source folder nobody wants rm -rf'd.
+remove_workspace() {
+    case "$(basename "$SCRIPT_DIR")" in
+        bored-manager-update-*) rm -rf "$SCRIPT_DIR" 2>/dev/null || true ;;
+    esac
 }
 
 stop_running_app() {
@@ -156,8 +173,9 @@ fail() {
     fi
 
     write_result false "$message"
-    log "Full log: $LOG_FILE"
-    notify "Update failed - the previous version was restored. See $LOG_FILE"
+    remove_workspace
+    log "Full log: $APP_DIR/data/update.log"
+    notify "Update failed - the previous version was restored. See $APP_DIR/data/update.log"
     start_app || true
     hold_window_open
     exit 1
@@ -264,6 +282,16 @@ if [ -f "$BACKUP_DIR/data/known-hosts.json" ]; then
     cp -f "$BACKUP_DIR/data/known-hosts.json" "$APP_DIR/data/known-hosts.json" || \
         log "WARNING: could not carry the SSH known hosts over."
 fi
+# data/secret.key was carried over above, so a session file signed against it
+# is still valid - without this every browser was signed out by an update.
+if [ -d "$BACKUP_DIR/data/sessions" ]; then
+    if mkdir -p "$APP_DIR/data/sessions" && \
+       cp -a "$BACKUP_DIR/data/sessions/." "$APP_DIR/data/sessions/"; then
+        log "Sessions carried over (browsers stay logged in)."
+    else
+        log "WARNING: could not carry sessions over; every browser will need to log in again."
+    fi
+fi
 log "The metrics history and the logs of the old version were not carried over."
 
 # --- 5b. Carry over the modules the user installed themselves -----------------
@@ -329,6 +357,10 @@ if [ "$INSTALL_EXIT" -ne 0 ]; then
 fi
 [ -f "$APP_DIR/out/server/index.mjs" ] || \
     fail "The build finished but out/server/index.mjs is missing."
+# The new sources were just unpacked and may carry a later mtime than the bundle
+# built from them; without this, run.sh would rebuild everything on the next
+# start (and on every restart after it).
+touch "$APP_DIR/out/server/index.mjs"
 if [ -n "$QUARANTINED" ]; then
     log "These modules could not be built against the new version and were moved to"
     log "    $APP_DIR/modules-disabled/"
@@ -341,7 +373,7 @@ log "Removing the backup of the previous version..."
 rm -rf "$BACKUP_DIR" || log "Could not delete $BACKUP_DIR - you can remove it by hand."
 BACKUP_DIR=""
 write_result true ""
-rm -rf "$STAGING_DIR" 2>/dev/null || true
+remove_workspace
 
 VERSION_LABEL="${NEW_VERSION:+version $NEW_VERSION}"
 echo ""

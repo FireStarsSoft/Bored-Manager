@@ -46,7 +46,7 @@
       "else": [
         {
           "type": "section",
-          "title": "Not connected to a target machine - connect first to see what Bored Manager itself is running there.",
+          "title": "Waiting for the app-services report. It arrives with the first tick once a machine is connected; this page lists what the Bored Manager server itself runs - pollers, shells, streams - measured on the server's own host.",
           "blocks": []
         }
       ]

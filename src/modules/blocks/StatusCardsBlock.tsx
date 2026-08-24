@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { ChevronDown, ChevronRight, ChevronUp, Search } from 'lucide-react'
-import type { StatusCardsBlock } from '@shared/module-ui'
+import type { StatusCardsBlock, ValueFormat } from '@shared/module-ui'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils'
 import { BlockData, resolvePath } from '../binding'
 import { ActionButton } from '../action-runner'
 import { BlockList, type BlockCtx } from '../BlockRenderer'
+import { formatBlockValue } from '../format'
 
 /**
  * A wall of small cards, one per item in the resolved array: a title row tinted
@@ -96,6 +97,8 @@ function toChips(value: unknown, cfg: StatusCardsBlock['items']): Chip[] {
   const labelKey = cfg.labelKey ?? 'label'
   const statusKey = cfg.statusKey ?? 'status'
   const pinnedKey = cfg.pinnedKey ?? 'pinned'
+  const formatKey = cfg.formatKey ?? 'format'
+  const valueKey = cfg.valueKey ?? 'value'
   const out: Chip[] = []
   for (const entry of value) {
     if (typeof entry === 'string') {
@@ -103,10 +106,19 @@ function toChips(value: unknown, cfg: StatusCardsBlock['items']): Chip[] {
       continue
     }
     if (typeof entry !== 'object' || entry === null) continue
-    const label = resolvePath(entry, labelKey)
-    if (label == null || label === '') continue
+    const rawLabel = resolvePath(entry, labelKey)
+    if (rawLabel == null || rawLabel === '') continue
+    // A chip is plain text by default; one carrying a ValueFormat (e.g. a
+    // module reporting "seen <epoch>") is rendered through it instead, so the
+    // formatting (a locale time, say) happens in the viewer's own
+    // locale/timezone rather than being baked in server-side.
+    const format = resolvePath(entry, formatKey)
+    const label =
+      typeof format === 'string'
+        ? `${rawLabel} ${formatBlockValue(format as ValueFormat, resolvePath(entry, valueKey))}`
+        : String(rawLabel)
     out.push({
-      label: String(label),
+      label,
       status: toStatus(resolvePath(entry, statusKey)),
       pinned: resolvePath(entry, pinnedKey) === true
     })
@@ -306,6 +318,13 @@ function StatusCardsContent({
   const [pinnedOnly, setPinnedOnly] = React.useState(false)
   const [detailKey, setDetailKey] = React.useState<string | null>(null)
   const lastDetailRowRef = React.useRef<Row | null>(null)
+
+  // Same-named cards are common across machines (mirrored BMCs, cloned hosts) - a
+  // drawer left open through a switch would show the wrong one's detail rows.
+  React.useEffect(() => {
+    setDetailKey(null)
+    lastDetailRowRef.current = null
+  }, [ctx.machineId])
 
   const cards = React.useMemo<CardModel[]>(() => {
     const out = rows.map((row) => {

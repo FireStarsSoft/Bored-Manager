@@ -1,14 +1,24 @@
+import type { ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import { readFileSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import express from 'express'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   acquirePidFile,
-  RequestTracker
+  launchDetachedReplacement,
+  RequestTracker,
+  type RestartLauncher
 } from '../../../server/lifecycle'
 import { withTestTempDir } from '../../helpers/temp-dir'
+
+function fakeChild(): ChildProcess {
+  const emitter = new EventEmitter() as unknown as ChildProcess & { unref: () => void }
+  emitter.unref = vi.fn()
+  return emitter
+}
 
 describe('PID ownership', () => {
   it('claims exclusively, rejects a live owner, and reclaims a stale owner', async () => {
@@ -36,6 +46,51 @@ describe('PID ownership', () => {
       lease.release()
       expect(readFileSync(path, 'utf8')).toBe('202')
     }, 'pid-owner')
+  })
+})
+
+describe('launchDetachedReplacement', () => {
+  it('runs the CLI start subcommand detached with stdio pointed at the log file, then unrefs it', async () => {
+    await withTestTempDir(async (root) => {
+      const logPath = join(root, 'app.log')
+      const child = fakeChild()
+      const spawn = vi.fn().mockReturnValue(child)
+      const launcher = { spawn } as unknown as RestartLauncher
+
+      const launched = launchDetachedReplacement('/opt/bored-manager', logPath, launcher)
+      // spawn() runs synchronously; the promise only settles once 'spawn' fires.
+      expect(spawn).toHaveBeenCalledTimes(1)
+      const [command, args, options] = spawn.mock.calls[0] as [
+        string,
+        string[],
+        { cwd: string; detached: boolean; stdio: [string, number, number] }
+      ]
+      expect(command).toBe('bash')
+      expect(args).toEqual([join('/opt/bored-manager', 'bored-manager'), 'start'])
+      expect(options).toMatchObject({ cwd: '/opt/bored-manager', detached: true })
+      expect(options.stdio[0]).toBe('ignore')
+      expect(typeof options.stdio[1]).toBe('number')
+      expect(options.stdio[1]).toBe(options.stdio[2])
+
+      child.emit('spawn')
+      await launched
+      expect(child.unref).toHaveBeenCalledTimes(1)
+    }, 'restart-launch')
+  })
+
+  it('rejects when the replacement could not be spawned, but still closes the log fd', async () => {
+    await withTestTempDir(async (root) => {
+      const logPath = join(root, 'app.log')
+      const child = fakeChild()
+      const launcher = { spawn: vi.fn().mockReturnValue(child) } as unknown as RestartLauncher
+
+      const launched = launchDetachedReplacement('/opt/bored-manager', logPath, launcher)
+      child.emit('error', new Error('spawn ENOENT'))
+      await expect(launched).rejects.toThrow('spawn ENOENT')
+
+      // A leaked fd would make this throw EBADF instead of appending cleanly.
+      expect(() => writeFileSync(logPath, 'still writable\n', { flag: 'a' })).not.toThrow()
+    }, 'restart-launch-error')
   })
 })
 

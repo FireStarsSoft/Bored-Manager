@@ -126,7 +126,8 @@ export class GpuService {
   private autoCapProbeFailed = false
   private uuidToIndex = new Map<string, number>()
   private uuidRefreshNeeded = true
-  private autoCapLines: string[] = []
+  /** `t` is an epoch ms, formatted client-side (LogBlockView) in the viewer's own locale - never pre-formatted here. */
+  private autoCapLines: Array<{ t: number; text: string }> = []
 
   constructor(private ctx: ModuleContext) {
     this.fallbackPoller = ctx.createPoller('metrics-fallback', () => this.sampleExec())
@@ -688,7 +689,7 @@ export class GpuService {
       intervalSec: this.cfg.intervalSec,
       trigger: this.cfg.trigger,
       gpus,
-      log: [...this.autoCapLines]
+      log: this.autoCapLines.map((line) => line.text)
     }
   }
 
@@ -797,7 +798,7 @@ export class GpuService {
    * a `log` block starts empty and only shows what arrives while it is mounted.
    */
   autoCapLogTail(): OkResult {
-    if (this.autoCapLines.length) this.ctx.emit('autocaplog', this.autoCapLines.join('\n'))
+    if (this.autoCapLines.length) this.ctx.emit('autocaplog', [...this.autoCapLines])
     return { ok: true }
   }
 
@@ -841,13 +842,14 @@ export class GpuService {
   }
 
   private note(msg: string): void {
-    this.autoCapLines.push(`${new Date().toLocaleTimeString()} - ${msg}`)
+    const line = { t: Date.now(), text: msg }
+    this.autoCapLines.push(line)
     if (this.autoCapLines.length > 200) {
       this.autoCapLines.splice(0, this.autoCapLines.length - 200)
     }
     // The page tails this as a log block, so a line has to be pushed as well as
     // kept - the status alone would only show the last one after a reconnect.
-    this.ctx.emit('autocaplog', this.autoCapLines[this.autoCapLines.length - 1])
+    this.ctx.emit('autocaplog', line)
   }
 
   /** Which of these GPUs currently count as busy. */

@@ -2,7 +2,7 @@
   "apiVersion": 2,
   "id": "sensors",
   "name": "Sensors",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "Temperatures, fan speeds, voltages, power and current from every chip the machine exposes, via lm-sensors or /sys/class/hwmon.",
   "author": "Bored Manager",
   "minAppVersion": "0.3.2",

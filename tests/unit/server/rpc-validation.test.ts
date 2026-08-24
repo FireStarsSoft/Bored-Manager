@@ -53,21 +53,27 @@ describe('RPC runtime argument validation', () => {
     ).toThrow(/fingerprint/)
   })
 
-  it('rejects non-finite/invalid history ranges and clamps maxPoints', () => {
-    expect(() => validateHistoryQuery('system', Infinity, Date.now(), 600)).toThrow(
-      /finite timestamps/
-    )
-    expect(() => validateHistoryQuery('system', 200, 100, 600)).toThrow(/range/)
-    expect(() => validateHistoryQuery('bad/name', 100, 200, 600)).toThrow(/stream/)
-    expect(() => validateHistoryQuery('system', 100, 200, Infinity)).toThrow(/maxPoints/)
+  it('rejects a non-finite/invalid history window and clamps maxPoints, computing `to` itself', () => {
+    expect(() => validateHistoryQuery('system', Infinity, 600)).toThrow(/window/)
+    expect(() => validateHistoryQuery('system', 0, 600)).toThrow(/window/)
+    expect(() => validateHistoryQuery('system', -5, 600)).toThrow(/window/)
+    expect(() => validateHistoryQuery('system', 366 * 24 * 60 * 60 + 1, 600)).toThrow(/window/)
+    expect(() => validateHistoryQuery('bad/name', 100, 600)).toThrow(/stream/)
+    expect(() => validateHistoryQuery('system', 100, Infinity)).toThrow(/maxPoints/)
 
-    expect(validateHistoryQuery('system', 100, 200, -50)).toEqual([
-      'system',
-      100,
-      200,
-      1
-    ])
-    expect(validateHistoryQuery('system', 100, 200, 99_999)[3]).toBe(2_000)
+    // `to` is this server's own Date.now(), not something the caller can hand
+    // in - the browser's clock never used to enter into which samples come
+    // back, and a client-supplied `toMs` was exactly that.
+    const before = Date.now()
+    const [stream, fromMs, toMs, points] = validateHistoryQuery('system', 100, -50)
+    const after = Date.now()
+    expect(stream).toBe('system')
+    expect(toMs).toBeGreaterThanOrEqual(before)
+    expect(toMs).toBeLessThanOrEqual(after)
+    expect(toMs - fromMs).toBe(100_000)
+    expect(points).toBe(1)
+
+    expect(validateHistoryQuery('system', 100, 99_999)[3]).toBe(2_000)
   })
 
   it('bounds terminal presets, dimensions, ids, and input data', () => {

@@ -38,7 +38,9 @@ export function ConnectForm({
   const connect = useApp((s) => s.connect)
   const reconnect = useApp((s) => s.reconnect)
   const connecting = useApp((s) => s.connecting)
+  const noticeError = useApp((s) => s.noticeError)
   const showNotice = useApp((s) => s.showNotice)
+  const machines = useApp((s) => s.machines)
   const fieldPrefix = React.useId()
 
   // "Local" means the machine the server runs on, which the browser cannot
@@ -65,9 +67,9 @@ export function ConnectForm({
     try {
       setSaved(await api.connection.listSaved())
     } catch (err) {
-      showNotice('error', errorMessage(err))
+      noticeError(err)
     }
-  }, [showNotice])
+  }, [noticeError])
 
   React.useEffect(() => {
     void loadSaved()
@@ -80,13 +82,12 @@ export function ConnectForm({
         setPlatform(info.platform)
         if (info.platform === 'win32') setMode('ssh')
       })
-      .catch((err) => showNotice('error', errorMessage(err)))
-  }, [showNotice])
+      .catch(noticeError)
+  }, [noticeError])
 
   React.useEffect(() => {
     if (!initial) return
 
-    let cancelled = false
     setMode(initial.mode)
     setHost(initial.host ?? '')
     setPort(String(initial.port ?? 22))
@@ -97,25 +98,18 @@ export function ConnectForm({
     setRemember(true)
     setError('')
 
-    if (initial.savedId) {
-      void api.connection
-        .getCredentials(initial.savedId)
-        .then((credentials) => {
-          if (cancelled || !credentials) return
-          setPassword(credentials.password ?? '')
-          setSudoPassword(credentials.sudoPassword ?? '')
-        })
-        .catch((err) => {
-          if (!cancelled) showNotice('error', errorMessage(err))
-        })
-    }
+    // A saved password is never sent back to the browser: the fields stay
+    // empty and the server rebuilds the request from what it has (see
+    // `conn:reconnect`). Only what the machine is - host, port, account - is
+    // filled in here.
+  }, [initial])
 
-    return () => {
-      cancelled = true
-    }
-  }, [initial, showNotice])
-
-  const fillFromSaved = async (connection: SavedConnection): Promise<void> => {
+  /**
+   * Put a saved connection's address into the form, without its secrets. Use
+   * the Reconnect button to have the server reuse the saved password; typing
+   * one here replaces it.
+   */
+  const fillFromSaved = (connection: SavedConnection): void => {
     setMode('ssh')
     setHost(connection.host)
     setPort(String(connection.port))
@@ -125,15 +119,6 @@ export function ConnectForm({
     setSudoPassword('')
     setRemember(true)
     setError('')
-
-    if (!connection.hasSavedPassword) return
-    try {
-      const credentials = await api.connection.getCredentials(connection.id)
-      if (credentials?.password) setPassword(credentials.password)
-      if (credentials?.sudoPassword) setSudoPassword(credentials.sudoPassword)
-    } catch (err) {
-      showNotice('error', errorMessage(err))
-    }
   }
 
   const reportConnected = React.useCallback(
@@ -150,6 +135,27 @@ export function ConnectForm({
     if (mode === 'ssh' && (!host.trim() || !username.trim())) {
       setError('Host and username are required for SSH')
       return
+    }
+
+    // Machine identity is `user@host` without the port - deliberate, see
+    // docs/ARCHITECTURE.md - so dialling a second port of a machine that is
+    // already live replaces that connection rather than adding a machine.
+    // Silent replacement reads as data loss; a heads-up does not.
+    if (mode === 'ssh') {
+      const wantedPort = parseInt(port, 10) || 22
+      const twin = (machines ?? []).find(
+        (m) =>
+          m.mode === 'ssh' &&
+          m.host === host.trim() &&
+          m.username === username.trim() &&
+          (m.port ?? 22) !== wantedPort
+      )
+      if (twin) {
+        showNotice(
+          'info',
+          `${username.trim()}@${host.trim()} is already connected on port ${twin.port ?? 22} - machine identity ignores the port, so this replaces that connection`
+        )
+      }
     }
 
     const cfg: ConnectionConfig = {
@@ -213,7 +219,7 @@ export function ConnectForm({
         return
       }
       if (result.needsCredentials) {
-        await fillFromSaved(connection)
+        fillFromSaved(connection)
         setError('Enter credentials to reconnect to this machine.')
         return
       }
@@ -232,7 +238,7 @@ export function ConnectForm({
     try {
       setSaved(await api.connection.deleteSaved(connection.id))
     } catch (err) {
-      showNotice('error', errorMessage(err))
+      noticeError(err)
     }
   }
 
@@ -393,7 +399,7 @@ export function ConnectForm({
                 <button
                   type="button"
                   className="min-w-0 flex-1 rounded-md py-1 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                  onClick={() => void fillFromSaved(connection)}
+                  onClick={() => fillFromSaved(connection)}
                 >
                   <div className="truncate text-sm">{connection.label}</div>
                   <div className="truncate text-xs text-muted-foreground">

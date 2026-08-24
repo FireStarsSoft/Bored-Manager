@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { pruneByAge } from '@/lib/utils'
+import { useStoreWithEqualityFn } from 'zustand/traditional'
+import { appendByTime, pruneByAge } from '@/lib/utils'
 
 /**
  * Where the snapshots a module's main half pushes are kept for its renderer
@@ -8,8 +9,10 @@ import { pruneByAge } from '@/lib/utils'
  * off simply stops being written to.
  */
 
-/** How much live data is kept per series, matching the core metric buffers. */
-const RING_MS = 5 * 60 * 1000
+/** How much live data is kept per series, matching the core metric buffers
+ * and LIVE_WINDOW_SEC (src/lib/history.ts) - a window up to that long has to
+ * actually find that much in the ring, or it is not "live" for it. */
+const RING_MS = 10 * 60 * 1000
 
 /** `<moduleId>:<event>` - flat keys keep the store shape independent of ids. */
 function busKey(moduleId: string, event: string): string {
@@ -20,8 +23,18 @@ interface Timestamped {
   t: number
 }
 
+/**
+ * Hard backstop alongside the age-based prune: `pruneByAge` measures age from
+ * the ring's own newest sample (see its doc comment), so a ring nothing ever
+ * ages out of relative to itself - a feed that stalled, or a module emitting
+ * a clock-skewed `t` - would otherwise grow without bound. Twice what RING_MS
+ * holds at the fastest tick (1s) is generous headroom, not a tight budget.
+ */
+const RING_MAX_SAMPLES = 1200
+
 function prune<T extends Timestamped>(arr: T[]): T[] {
-  return pruneByAge(arr, RING_MS)
+  const byAge = pruneByAge(arr, RING_MS)
+  return byAge.length > RING_MAX_SAMPLES ? byAge.slice(-RING_MAX_SAMPLES) : byAge
 }
 
 interface ModuleBusState {
@@ -38,7 +51,9 @@ export const useModuleBus = create<ModuleBusState>(() => ({ series: {}, latest: 
 export function pushSeries(moduleId: string, event: string, value: Timestamped): void {
   const key = busKey(moduleId, event)
   useModuleBus.setState((s) => ({
-    series: { ...s.series, [key]: prune([...(s.series[key] ?? []), value]) }
+    // appendByTime, not a plain push: a backward server clock step would
+    // otherwise leave out-of-order points in the ring for charts to draw.
+    series: { ...s.series, [key]: prune(appendByTime(s.series[key] ?? [], value)) }
   }))
 }
 
@@ -73,12 +88,35 @@ export function clearModule(moduleId: string): void {
   }))
 }
 
-/** The live series a module emits under `event`, oldest sample first. */
-export function useModuleSeries<T extends Timestamped>(moduleId: string, event: string): T[] {
-  return useModuleBus((s) => (s.series[busKey(moduleId, event)] ?? EMPTY) as T[])
+/** Equality fn that always reports "unchanged" - used to freeze a selector's
+ * result across pushes while `frozen` is true. */
+const ALWAYS_EQUAL = (): boolean => true
+
+/** The live series a module emits under `event`, oldest sample first.
+ *
+ * `frozen` (for a page that is mounted but not on screen) suppresses
+ * re-renders on new pushes by forcing the equality check to always pass,
+ * rather than unsubscribing outright - so the moment it goes false again the
+ * hook picks up the real current value on the very next render, with no
+ * extra effect needed to resync it. */
+export function useModuleSeries<T extends Timestamped>(
+  moduleId: string,
+  event: string,
+  frozen = false
+): T[] {
+  return useStoreWithEqualityFn(
+    useModuleBus,
+    (s) => (s.series[busKey(moduleId, event)] ?? EMPTY) as T[],
+    frozen ? ALWAYS_EQUAL : undefined
+  )
 }
 
-/** The most recent value a module emitted under `event`, or null. */
-export function useModuleLatest<T>(moduleId: string, event: string): T | null {
-  return useModuleBus((s) => (s.latest[busKey(moduleId, event)] as T | undefined) ?? null)
+/** The most recent value a module emitted under `event`, or null. See
+ * `useModuleSeries` for what `frozen` does. */
+export function useModuleLatest<T>(moduleId: string, event: string, frozen = false): T | null {
+  return useStoreWithEqualityFn(
+    useModuleBus,
+    (s) => (s.latest[busKey(moduleId, event)] as T | undefined) ?? null,
+    frozen ? ALWAYS_EQUAL : undefined
+  )
 }

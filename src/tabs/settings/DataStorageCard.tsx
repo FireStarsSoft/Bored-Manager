@@ -11,7 +11,6 @@ import { SelectField } from '@/components/select-field'
 import { Switch } from '@/components/ui/switch'
 import { copyText, formatBytes } from '@/lib/utils'
 import { timeLabel } from './shared'
-import { errorMessage } from '@/lib/utils'
 import { useDocumentVisible } from '@/lib/visibility'
 import { RETENTION_OPTIONS } from './options'
 
@@ -24,6 +23,7 @@ function DataStorageCard(): React.JSX.Element {
   const settings = useApp((s) => s.settings)
   const updateSettings = useApp((s) => s.updateSettings)
   const showNotice = useApp((s) => s.showNotice)
+  const noticeError = useApp((s) => s.noticeError)
   const machineCount = useApp((s) => s.machines.length)
   const documentVisible = useDocumentVisible()
   const [stats, setStats] = React.useState<HistoryStats | null>(null)
@@ -34,9 +34,9 @@ function DataStorageCard(): React.JSX.Element {
     try {
       setStats(await api.history.stats())
     } catch (err) {
-      showNotice('error', errorMessage(err))
+      noticeError(err)
     }
-  }, [showNotice])
+  }, [noticeError])
 
   React.useEffect(() => {
     if (!documentVisible) return
@@ -70,8 +70,8 @@ function DataStorageCard(): React.JSX.Element {
   const rows: Array<[string, React.ReactNode]> = [
     ['Folder', <span className="mono break-all">{stats?.dir ?? '—'}</span>],
     [
-      'Writing to',
-      <span className="mono break-all">{stats?.dir ?? '—'}</span>
+      'Current file',
+      <span className="mono break-all">{stats?.currentFile ?? '—'}</span>
     ],
     ['Connected machines', String(machineCount)],
     [
@@ -181,7 +181,7 @@ function DataStorageCard(): React.JSX.Element {
                   setStats(s)
                   showNotice('info', 'Buffered samples written to disk')
                 })
-                .catch((err) => showNotice('error', errorMessage(err)))
+                .catch(noticeError)
             }}
           >
             <Save className="size-3.5" /> Write now
@@ -210,7 +210,7 @@ function DataStorageCard(): React.JSX.Element {
               setStats(s)
               showNotice('info', 'Metrics history cleared')
             })
-            .catch((err) => showNotice('error', errorMessage(err)))
+            .catch(noticeError)
         }}
       />
     </Card>

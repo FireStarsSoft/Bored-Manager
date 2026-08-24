@@ -25,7 +25,7 @@
       "type": "chart",
       "title": "Traffic",
       "kind": "area",
-      "source": { "kind": "stream", "event": "series" },
+      "source": { "kind": "history", "stream": "network", "keys": ["rx", "tx"], "liveEvent": "series" },
       "format": "rate",
       "series": [
         { "key": "rx", "label": "Download" },
@@ -35,6 +35,8 @@
     {
       "type": "section",
       "title": "Interfaces",
+      "slowTarget": "network",
+      "slowAt": { "kind": "stream", "event": "snapshot", "path": "inventoryAt" },
       "blocks": [
         {
           "type": "table",
@@ -42,7 +44,7 @@
           "columns": [
             { "key": "name", "label": "Interface" },
             { "key": "state", "label": "State" },
-            { "key": "ipv4", "label": "IP addresses" },
+            { "key": "ipv4", "label": "IP addresses", "format": "badges" },
             { "key": "mac", "label": "MAC" },
             { "key": "mtu", "label": "MTU", "align": "right" },
             { "key": "speedMbps", "label": "Link (Mb/s)", "align": "right" },

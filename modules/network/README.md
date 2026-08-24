@@ -6,7 +6,7 @@ The most detailed page in the app: not just how much traffic there is, but which
 
 | Where | What |
 |---|---|
-| Sidebar | **Traffic** and **Connections** — Download/Upload widgets with session totals, a per-interface traffic chart, interfaces table, full connections table, bandwidth per process, listening ports, TCP quality, gateway and DNS |
+| Sidebar | **Traffic** and **Connections** — Download/Upload stats, a machine-wide traffic chart, interfaces table, bandwidth per process, full connections table, listening ports, TCP quality, gateway and DNS |
 | Sidebar | **Host tuning** — the kernel limits that cap how many containers a machine can hold, and how close it is to each one |
 | History | writes the `network` metrics stream (total rates and connection count) |
 
@@ -52,7 +52,7 @@ A systemd unit does not get the kernel's descriptor limit; `DefaultLimitNOFILE` 
 
 ## Sudo
 
-Without root, `ss` only shows the owning process for *your own* sockets. The page shows a warning badge while it is running with limited visibility. The app elevates automatically when a sudo password was given at connect time.
+Without root, `ss` only shows the owning process for *your own* sockets, so the per-process and per-connection rows cover less. The app elevates automatically when a sudo password was given at connect time.
 
 Host tuning needs sudo to change anything. Without it the page still reads every value — `/proc/sys` is world-readable — but says up front that it is read-only.
 
@@ -65,7 +65,7 @@ Host tuning needs sudo to change anything. Without it the page still reads every
 | Data collection → **Network connections** | `While tab is open` (default), `Always` (keeps per-process session totals accurate in the background) or `Off` |
 | Data & storage | whether the `network` history stream is written, and for how long |
 
-Note that the per-interface chart can only reach as far back as the live buffer (10 minutes): the stored history keeps machine-wide totals, not one series per interface.
+Note that the Traffic chart shows machine-wide totals: the stored `network` history keeps totals and the connection count, not one series per interface (the Interfaces table carries the live per-interface rates).
 
 ## Files
 

@@ -47,7 +47,7 @@
               "type": "chart",
               "title": "Utilization",
               "kind": "area",
-              "source": { "kind": "stream", "event": "series" },
+              "source": { "kind": "history", "stream": "gpu", "keys": ["util"], "liveEvent": "series" },
               "format": "pct",
               "series": [{ "key": "util", "label": "Utilization" }]
             },
@@ -55,7 +55,7 @@
               "type": "chart",
               "title": "VRAM (MiB)",
               "kind": "area",
-              "source": { "kind": "stream", "event": "series" },
+              "source": { "kind": "history", "stream": "gpu", "keys": ["vram", "vramTotal"], "liveEvent": "series" },
               "series": [
                 { "key": "vram", "label": "Used" },
                 { "key": "vramTotal", "label": "Total" }
@@ -65,7 +65,7 @@
               "type": "chart",
               "title": "Temperature",
               "kind": "area",
-              "source": { "kind": "stream", "event": "series" },
+              "source": { "kind": "history", "stream": "gpu", "keys": ["temp"], "liveEvent": "series" },
               "format": "temp",
               "series": [{ "key": "temp", "label": "Temperature" }]
             },
@@ -73,7 +73,7 @@
               "type": "chart",
               "title": "Power",
               "kind": "area",
-              "source": { "kind": "stream", "event": "series" },
+              "source": { "kind": "history", "stream": "gpu", "keys": ["draw", "limit"], "liveEvent": "series" },
               "series": [
                 { "key": "draw", "label": "Draw", "unit": "W" },
                 { "key": "limit", "label": "Limit", "unit": "W" }

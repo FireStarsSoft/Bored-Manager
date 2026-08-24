@@ -13,6 +13,23 @@ import { splitSections } from '@shared/shell'
 import { MAX_CONNECTIONS, SS_CMD, parseSs, socketKey, splitAddr } from '@shared/ss'
 
 const HISTORY_MS = 5 * 60 * 1000
+/** How long a pid keeps its session totals after its last live socket closes. */
+const SESSION_GRACE_MS = HISTORY_MS
+/** Safety net above the grace window: the worst case is every one of a tick's
+ * raw records (MAX_CONNECTIONS*2, before the display cap) landing on a distinct pid. */
+const MAX_SESSION_PIDS = MAX_CONNECTIONS * 2
+
+/**
+ * What every socket `ss` could not attribute is bucketed under while the
+ * rates are being added up. It is a map key, not a pid: the row it produces
+ * covers many sockets belonging to many processes (other users' without
+ * sudo, and kernel-side ones such as TIME-WAIT, which have no process at
+ * all), so it is published with `pid: null` and a label saying so. A number
+ * there would be a pid the Terminate action would offer to kill.
+ */
+const UNKNOWN_PID = -1
+const NO_PROCESS = '(no process info)'
+const NO_PROCESS_ROW = '(sockets with no process info)'
 
 /**
  * Every tick: byte counters and sockets. `ss -tunapi` is the core - every
@@ -184,9 +201,13 @@ export class NetworkService {
   private prevSnmp: Record<string, Record<string, number>> | null = null
   private sessionRx = 0
   private sessionTx = 0
-  private sessionByPid = new Map<number, { process: string; rx: number; tx: number }>()
+  private sessionByPid = new Map<
+    number,
+    { process: string; rx: number; tx: number; lastSeen: number; live: boolean }
+  >()
   private inventory: Inventory | null = null
   private inventoryTtlMs = 60_000
+  private forceInventory = false
 
   readonly poller: ModulePoller
 
@@ -204,6 +225,12 @@ export class NetworkService {
     return this.inventory?.t ?? 0
   }
 
+  /** Bypasses the TTL and re-reads the interface inventory on the next tick. */
+  async refreshInventoryNow(): Promise<void> {
+    this.forceInventory = true
+    await this.sample()
+  }
+
   reset(): void {
     this.history = []
     this.latest = null
@@ -215,6 +242,7 @@ export class NetworkService {
     this.sessionTx = 0
     this.sessionByPid = new Map()
     this.inventory = null
+    this.forceInventory = false
   }
 
   dispose(): void {
@@ -227,7 +255,9 @@ export class NetworkService {
     const t0 = Date.now()
     const stale =
       !this.inventory ||
+      this.forceInventory ||
       (this.inventoryTtlMs > 0 && t0 - this.inventory.t >= this.inventoryTtlMs)
+    this.forceInventory = false
     const cmd = stale ? `${INVENTORY_CMD}; ${FAST_CMD}` : FAST_CMD
     const res = useSudo
       ? await this.ctx.execSudo(cmd, { timeoutMs: 20000 })
@@ -310,12 +340,27 @@ export class NetworkService {
     const connections: NetConnection[] = []
     const listening: ListeningPort[] = []
     const pidDeltas = new Map<number, { process: string; rx: number; tx: number }>()
+    const livePids = new Set<number>()
 
     for (const r of ssRecords) {
       const local = splitAddr(r.local)
       const peer = splitAddr(r.peer)
       const proto = local.v6 || peer.v6 ? `${r.proto}6` : r.proto
       const key = socketKey(r)
+      const pid = r.pid ?? UNKNOWN_PID
+      if (!livePids.has(pid)) {
+        livePids.add(pid)
+        // The first row this tick for this pid: if it had no live socket as
+        // of the last tick and now answers to a different name, the kernel
+        // has handed the number to a new process - drop the old identity
+        // before anything below can add this tick's bytes to a stranger's
+        // totals.
+        const prevSession = this.sessionByPid.get(pid)
+        const name = r.process || NO_PROCESS
+        if (prevSession && !prevSession.live && name !== NO_PROCESS && name !== prevSession.process) {
+          this.sessionByPid.delete(pid)
+        }
+      }
 
       let rxRate: number | null = null
       let txRate: number | null = null
@@ -363,8 +408,7 @@ export class NetworkService {
       })
 
       if (rxDelta || txDelta) {
-        const pid = r.pid ?? -1
-        const d = pidDeltas.get(pid) ?? { process: r.process || '(no process info)', rx: 0, tx: 0 }
+        const d = pidDeltas.get(pid) ?? { process: r.process || NO_PROCESS, rx: 0, tx: 0 }
         d.rx += rxDelta
         d.tx += txDelta
         if (r.process) d.process = r.process
@@ -374,43 +418,60 @@ export class NetworkService {
     this.prevConn = nextConnPrev
 
     // Session accounting per pid survives tab switches; reset on disconnect.
+    // A reused pid that answers to a different name was already dropped
+    // above, so this always either continues the same process or starts
+    // clean.
     for (const [pid, d] of pidDeltas) {
-      const s = this.sessionByPid.get(pid) ?? { process: d.process, rx: 0, tx: 0 }
+      const s = this.sessionByPid.get(pid) ?? { process: d.process, rx: 0, tx: 0, lastSeen: t, live: true }
       s.rx += d.rx
       s.tx += d.tx
-      if (d.process && d.process !== '(no process info)') s.process = d.process
+      if (d.process && d.process !== NO_PROCESS) s.process = d.process
       this.sessionByPid.set(pid, s)
+    }
+    // A live socket with no byte movement of its own still keeps its pid from
+    // ageing out; one whose last socket just closed starts the grace window
+    // running from this tick.
+    for (const [pid, s] of this.sessionByPid) {
+      s.live = livePids.has(pid)
+      if (s.live) s.lastSeen = t
+    }
+    // Drop what has neither a live socket nor moved a byte inside the grace
+    // window, so an exited process does not sit in "Bandwidth by process"
+    // forever. If even that leaves too many - thousands of short-lived pids
+    // inside one window - the oldest goes first: this is ss-derived
+    // bookkeeping, not a total anything else depends on being complete.
+    for (const [pid, s] of this.sessionByPid) {
+      if (!s.live && t - s.lastSeen >= SESSION_GRACE_MS) this.sessionByPid.delete(pid)
+    }
+    if (this.sessionByPid.size > MAX_SESSION_PIDS) {
+      const oldest = [...this.sessionByPid.entries()].sort((a, b) => a[1].lastSeen - b[1].lastSeen)
+      for (const [pid] of oldest.slice(0, this.sessionByPid.size - MAX_SESSION_PIDS)) {
+        this.sessionByPid.delete(pid)
+      }
     }
 
     // --- Per-process aggregation (current rates + session totals) ---
     const perPid = new Map<number, ProcNetUsage>()
+    const blank = (pid: number, process: string): ProcNetUsage => ({
+      pid: pid === UNKNOWN_PID ? null : pid,
+      process: pid === UNKNOWN_PID ? NO_PROCESS_ROW : process,
+      connections: 0,
+      rxRate: 0,
+      txRate: 0,
+      rxSession: 0,
+      txSession: 0
+    })
     for (const c of connections) {
-      const pid = c.pid ?? -1
-      const entry = perPid.get(pid) ?? {
-        pid,
-        process: c.process || '(no process info)',
-        connections: 0,
-        rxRate: 0,
-        txRate: 0,
-        rxSession: 0,
-        txSession: 0
-      }
+      const pid = c.pid ?? UNKNOWN_PID
+      const entry = perPid.get(pid) ?? blank(pid, c.process || NO_PROCESS)
       entry.connections++
       entry.rxRate += c.rxRate ?? 0
       entry.txRate += c.txRate ?? 0
-      if (c.process) entry.process = c.process
+      if (c.process && pid !== UNKNOWN_PID) entry.process = c.process
       perPid.set(pid, entry)
     }
     for (const [pid, s] of this.sessionByPid) {
-      const entry = perPid.get(pid) ?? {
-        pid,
-        process: s.process,
-        connections: 0,
-        rxRate: 0,
-        txRate: 0,
-        rxSession: 0,
-        txSession: 0
-      }
+      const entry = perPid.get(pid) ?? blank(pid, s.process)
       entry.rxSession = s.rx
       entry.txSession = s.tx
       perPid.set(pid, entry)
@@ -456,6 +517,7 @@ export class NetworkService {
 
     const snap: NetworkSnapshot = {
       t,
+      inventoryAt: this.inventory?.t ?? 0,
       sudo: useSudo,
       totalRxRate,
       totalTxRate,
@@ -488,7 +550,9 @@ export class NetworkService {
       t,
       rx: Math.round(totalRxRate),
       tx: Math.round(totalTxRate),
-      conn: connections.length
+      // Same key the live `series` point above uses (NetworkHistoryPoint.connCount) -
+      // see the disk module for why this has to match.
+      connCount: connections.length
     })
 
     // Two streams on purpose: the page needs the full snapshot, the charts only

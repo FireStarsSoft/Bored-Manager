@@ -19,7 +19,6 @@ const activate: ModuleActivate = (ctx) => {
     service.lockClocks(index, min, max)
   )
   ctx.handle('resetClocks', (index: number) => service.resetClocks(index))
-  ctx.handle('autoCapStatus', () => service.getAutoCapStatus())
   // Positional rather than a single config object - a declarative `form`
   // block (T3.5) submits one value per field, not a pre-built object. The GPU
   // is the row the form was opened on, so it is never typed.
@@ -71,7 +70,17 @@ const activate: ModuleActivate = (ctx) => {
             : null
         })
         .filter((p): p is NonNullable<typeof p> => p != null)
-      return { snapshot: service.history, series, autocap: service.getAutoCapStatus() }
+      // `snapshot` is declared `latest`, so it has to be one reading. Handing
+      // over the whole ring meant the renderer seeded an array where every
+      // path (`available`, `gpus.0.*`) resolves to undefined - so a page or
+      // card opened after the module was already running showed "No GPU
+      // detected" until the next live tick, and forever if the GPU interval
+      // was paused.
+      return {
+        snapshot: service.history.at(-1) ?? null,
+        series,
+        autocap: service.getAutoCapStatus()
+      }
     },
     dispose() {
       service.dispose()

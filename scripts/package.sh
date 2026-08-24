@@ -5,16 +5,32 @@
 # anything the development machine produced: node_modules, out and data are
 # rebuilt or recreated by the installer on the target machine.
 #
-# Nothing in the working copy is touched - the files that belong in a release
-# are copied to a temp staging folder, checked, and zipped from there.
+# The files that belong in a release are copied to a temp staging folder,
+# checked, and zipped from there. The working copy is left alone with one
+# exception: a real run refreshes modules/modules.lock.json in place, because
+# the lock has to describe the modules that are about to ship.
 #
 # Usage:
 #   ./package.sh                 write bored-manager-<version>.zip next to this script
 #   ./package.sh /path/to/dir    write it somewhere else
+#   ./package.sh --check         stage and check only: writes no archive, and
+#                                verifies modules.lock.json instead of rewriting
+#                                it, so it is safe to run on every push. This is
+#                                what CI runs.
 set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-OUTPUT_DIR="${1:-$SCRIPT_DIR}"
+
+CHECK_ONLY=0
+OUTPUT_DIR=""
+for arg in "$@"; do
+    case "$arg" in
+        --check) CHECK_ONLY=1 ;;
+        -*) echo "ERROR: unknown option '$arg' (expected --check or an output folder)" >&2; exit 1 ;;
+        *) OUTPUT_DIR="$arg" ;;
+    esac
+done
+OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR}"
 
 # What a release consists of. An allowlist rather than "copy everything except
 # ..." so a stray local file can never end up in a published archive.
@@ -39,7 +55,7 @@ INCLUDE_FILES=(
 )
 # Development leftovers, deliberately left out (listed so the script can tell
 # "known to be excluded" apart from "new file nobody classified yet").
-KNOWN_EXCLUDED=(.git .gitattributes .cursor .cursorignore .github data modules-disabled node_modules out start-app.cmd start-app.vbs Todos.MD tests vitest.config.ts)
+KNOWN_EXCLUDED=(.git .gitattributes .claude .cursor .cursorignore .github data modules-disabled node_modules out start-app.cmd start-app.vbs Todos.MD tests vitest.config.ts)
 
 # Same list the in-app updater validates a downloaded archive against, so a
 # package built here can never fail that check - plus the module folders, whose
@@ -47,7 +63,7 @@ KNOWN_EXCLUDED=(.git .gitattributes .cursor .cursorignore .github data modules-d
 REQUIRED_ENTRIES=(
     package.json package-lock.json
     vite.config.ts vite.config.server.ts
-    tsconfig.test.json
+    tsconfig.json tsconfig.node.json tsconfig.test.json tsconfig.web.json
     server/index.ts server/rpc.ts server/ipc.ts
     shared/types.ts shared/modules.ts src src/index.html
     modules modules/modules.lock.json
@@ -60,6 +76,8 @@ REQUIRED_ENTRIES=(
     assets/icon.png
     run.sh install.sh bored-manager
     scripts/update.sh scripts/bored-manager.service scripts/seed-settings.ts
+    scripts/licenses.mjs
+    server/services/private-file.ts
     registry/modules.json
 )
 
@@ -103,8 +121,15 @@ echo "    Version: $VERSION"
 # --- 1b. Module lock -----------------------------------------------------------
 # The lock records which modules ship with the app and what their files hashed
 # to. A stale lock would make a fresh install report every module as modified,
-# so it is regenerated (not just checked) before anything is copied.
-if command -v node >/dev/null 2>&1; then
+# so a real run regenerates it before anything is copied; --check only verifies
+# it, because a check has no business rewriting a tracked file.
+if [ "$CHECK_ONLY" -eq 1 ]; then
+    # A check must not rewrite a tracked file, and a stale lock is exactly the
+    # kind of thing this run exists to catch - so it is verified, not refreshed.
+    step 'Checking modules/modules.lock.json is up to date...'
+    command -v node >/dev/null 2>&1 || die 'node is required for --check.'
+    node "$SCRIPT_DIR/modules-lock.mjs" --check || die 'modules/modules.lock.json is stale - run "npm run modules:lock" and commit it.'
+elif command -v node >/dev/null 2>&1; then
     step 'Refreshing modules/modules.lock.json...'
     node "$SCRIPT_DIR/modules-lock.mjs" || die 'could not write the module lock.'
 else
@@ -112,6 +137,7 @@ else
 fi
 
 # --- 2. Point out anything nobody classified ----------------------------------
+UNCLASSIFIED=""
 for path in "$REPO_ROOT"/* "$REPO_ROOT"/.*; do
     entry="$(basename "$path")"
     [ "$entry" = '.' ] || [ "$entry" = '..' ] && continue
@@ -120,8 +146,14 @@ for path in "$REPO_ROOT"/* "$REPO_ROOT"/.*; do
     contains "$entry" "${INCLUDE_FILES[@]}" && continue
     contains "$entry" "${KNOWN_EXCLUDED[@]}" && continue
     case "$entry" in *.log) continue ;; esac
-    warn "'$entry' is not in the release list and will NOT be packaged."
+    if [ "$CHECK_ONLY" -eq 1 ]; then
+        UNCLASSIFIED="$UNCLASSIFIED $entry"
+    else
+        warn "'$entry' is not in the release list and will NOT be packaged."
+    fi
 done
+[ -z "${UNCLASSIFIED:-}" ] || die "top-level entries nobody classified:$UNCLASSIFIED
+       Add each to INCLUDE_DIRS/INCLUDE_FILES (it ships) or to KNOWN_EXCLUDED (it does not)."
 
 # --- 3. Stage a clean copy ------------------------------------------------------
 STAGING_ROOT="${TMPDIR:-/tmp}/bored-manager-package"
@@ -135,11 +167,8 @@ for name in "${INCLUDE_DIRS[@]}"; do
     cp -a "$REPO_ROOT/$name" "$STAGE_DIR/"
 done
 for name in "${INCLUDE_FILES[@]}"; do
-    if [ -f "$REPO_ROOT/$name" ]; then
-        cp -a "$REPO_ROOT/$name" "$STAGE_DIR/"
-    else
-        warn "'$name' does not exist and was skipped."
-    fi
+    [ -f "$REPO_ROOT/$name" ] || die "required file '$name' is missing."
+    cp -a "$REPO_ROOT/$name" "$STAGE_DIR/"
 done
 
 # Earlier release archives live in scripts/ - they must not ship inside the
@@ -162,6 +191,13 @@ done
 [ -z "$MISSING" ] || die "the package would be missing:$MISSING"
 FILE_COUNT=$(find "$STAGE_DIR" -type f | wc -l | tr -d ' ')
 echo "    $FILE_COUNT files, every required entry present."
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+    rm -rf "$STAGING_ROOT"
+    echo ""
+    echo "==> Package check passed - no archive was written."
+    exit 0
+fi
 
 # --- 5. Zip it ------------------------------------------------------------------
 mkdir -p "$OUTPUT_DIR"

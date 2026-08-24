@@ -18,7 +18,8 @@ export class Poller {
   private intervalMs = 0
 
   constructor(
-    private name: string,
+    /** `core:<collector>:<machine>` or `<moduleId>:<machine>:<name>` - everything before the first `:` is the owner the services tracker files its ticks under. */
+    readonly name: string,
     private tick: () => Promise<void>
   ) {}
 

@@ -13,6 +13,8 @@ interface CpuTimes {
 
 interface RawSample {
   t: number
+  /** Monotonic counterpart to `t` (ms, from performance.now()), used only for rate math - see the comment on `dt` below. */
+  mono: number
   cpus: Map<string, CpuTimes>
   netRxBytes: number
   netTxBytes: number
@@ -34,12 +36,22 @@ export class SystemMetricsService {
   private suppressCpuRate = false
   private suppressNetworkRate = false
   private suppressDiskRate = false
+  /** Reused verbatim when `dt` cannot be trusted for a tick - see below. */
+  private lastRates = { netRx: 0, netTx: 0, diskRead: 0, diskWrite: 0 }
   readonly poller: Poller
 
   constructor(
     private emit: (snap: SystemSnapshot) => void,
     private readonly target: ConnectionManager = connection,
-    pollerName = 'system-metrics'
+    pollerName = 'system-metrics',
+    /**
+     * Monotonic clock for rate math - see the comment on `dt` in `sample()`.
+     * Overridable because neither `performance.now()` nor
+     * `process.hrtime.bigint()` advance under `vi.useFakeTimers()`/
+     * `vi.setSystemTime()`, so a test simulating elapsed time for a rate has
+     * to drive this instead of the wall clock.
+     */
+    private readonly monoNow: () => number = () => performance.now()
   ) {
     this.poller = new Poller(pollerName, () => this.sample())
   }
@@ -99,6 +111,7 @@ export class SystemMetricsService {
     this.suppressCpuRate = false
     this.suppressNetworkRate = false
     this.suppressDiskRate = false
+    this.lastRates = { netRx: 0, netTx: 0, diskRead: 0, diskWrite: 0 }
   }
 
   private async compositeSections(
@@ -131,9 +144,14 @@ export class SystemMetricsService {
         timeoutMs: 15_000,
         maxOutputBytes: 64 * 1024
       })
-      this.hostname = host.stdout.trim()
+      // Only an answer is cacheable. A run that timed out, was cut short by a
+      // disconnect, or found no `hostname` on the target returns an empty
+      // string, and caching that pins every later snapshot of this connection
+      // to a blank host - the header included - with nothing to retry it.
+      const name = host.stdout.trim()
+      if (host.code === 0 && name) this.hostname = name
     }
-    sections.set('HOST', this.hostname)
+    sections.set('HOST', this.hostname ?? '')
     return sections
   }
 
@@ -145,6 +163,7 @@ export class SystemMetricsService {
     if (revision !== this.collectorsRevision) return
     if (!sec) return
     const t = Date.now()
+    const mono = this.monoNow()
 
     // --- CPU ---
     const cpus = new Map<string, CpuTimes>()
@@ -178,7 +197,7 @@ export class SystemMetricsService {
       diskWriteBytes += (parseInt(f[9], 10) || 0) * 512
     }
 
-    const raw: RawSample = { t, cpus, netRxBytes, netTxBytes, diskReadBytes, diskWriteBytes }
+    const raw: RawSample = { t, mono, cpus, netRxBytes, netTxBytes, diskReadBytes, diskWriteBytes }
     const prev = this.prev
     this.prev = raw
     const suppressCpuRate = this.suppressCpuRate
@@ -189,7 +208,13 @@ export class SystemMetricsService {
     if (this.collectors.disk) this.suppressDiskRate = false
     if (!prev) return // need two samples for rates
 
-    const dt = Math.max((t - prev.t) / 1000, 0.001)
+    // Monotonic, unlike `t`: a byte-rate divides by this, and `t - prev.t`
+    // would go wrong (a spike, or a negative dt) the moment the system clock
+    // is stepped - NTP correcting drift, or someone running `date -s` - even
+    // though no real time jumped for the process. `validDt` false keeps
+    // whatever rate was last computed rather than trust a bogus one.
+    const dt = (mono - prev.mono) / 1000
+    const validDt = dt > 0
 
     const cpuPct = (key: string): number => {
       if (suppressCpuRate) return 0
@@ -200,8 +225,15 @@ export class SystemMetricsService {
       if (dTotal <= 0) return 0
       return Math.min(100, Math.max(0, ((b.busy - a.busy) / dTotal) * 100)) 
     }
-    const perCore: number[] = []
-    for (let i = 0; cpus.has(`cpu${i}`); i++) perCore.push(cpuPct(`cpu${i}`))
+    // Whatever /proc/stat listed, in numeric order. Walking `cpu0, cpu1, ...`
+    // until one is missing stops at the first gap, and a gap is normal: an
+    // offline or hot-unplugged core prints no line at all, so a box with cpu3
+    // parked reported three cores out of sixteen - and a box whose cpu0 was
+    // parked reported none, leaving the card on skeletons for good.
+    const perCore = [...cpus.keys()]
+      .filter((key) => /^cpu\d+$/.test(key))
+      .sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)))
+      .map((key) => cpuPct(key))
 
     // --- Memory ---
     const memVals: Record<string, number> = {}
@@ -236,19 +268,33 @@ export class SystemMetricsService {
       },
       netRx: suppressNetworkRate
         ? 0
-        : Math.max(0, (netRxBytes - prev.netRxBytes) / dt),
+        : validDt
+          ? Math.max(0, (netRxBytes - prev.netRxBytes) / dt)
+          : this.lastRates.netRx,
       netTx: suppressNetworkRate
         ? 0
-        : Math.max(0, (netTxBytes - prev.netTxBytes) / dt),
+        : validDt
+          ? Math.max(0, (netTxBytes - prev.netTxBytes) / dt)
+          : this.lastRates.netTx,
       diskRead: suppressDiskRate
         ? 0
-        : Math.max(0, (diskReadBytes - prev.diskReadBytes) / dt),
+        : validDt
+          ? Math.max(0, (diskReadBytes - prev.diskReadBytes) / dt)
+          : this.lastRates.diskRead,
       diskWrite: suppressDiskRate
         ? 0
-        : Math.max(0, (diskWriteBytes - prev.diskWriteBytes) / dt),
+        : validDt
+          ? Math.max(0, (diskWriteBytes - prev.diskWriteBytes) / dt)
+          : this.lastRates.diskWrite,
       load,
       uptimeSec,
       hostname
+    }
+    this.lastRates = {
+      netRx: snap.netRx,
+      netTx: snap.netTx,
+      diskRead: snap.diskRead,
+      diskWrite: snap.diskWrite
     }
 
     this.history.push(snap)

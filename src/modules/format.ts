@@ -1,6 +1,14 @@
 import type { ValueFormat } from '@shared/module-ui'
 import type { ChartColor } from '@/components/charts'
-import { formatBytes, formatCount, formatDuration, formatPct, formatRate, formatTemp } from '@/lib/utils'
+import {
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+  formatPct,
+  formatRate,
+  formatTemp,
+  formatTime
+} from '@/lib/utils'
 
 /** Render a resolved value the way its block spec says to - the one place every block formats through. */
 export function formatBlockValue(format: ValueFormat | undefined, value: unknown): string {
@@ -18,9 +26,16 @@ export function formatBlockValue(format: ValueFormat | undefined, value: unknown
     case 'temp':
       return formatTemp(num)
     case 'number':
-      return formatCount(num)
+      return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(num)
     case 'duration':
-      return formatDuration(num)
+      // A `duration` value is a startedAt-style epoch ms timestamp (see
+      // shared/module-ui.ts) - zero or earlier is never a legitimate one, only
+      // ever a placeholder a module forgot to send as null.
+      return num > 0 ? formatDuration(num) : '—'
+    case 'time':
+      return formatTime(num)
+    case 'datetime':
+      return formatDateTime(num)
     default:
       return String(value)
   }

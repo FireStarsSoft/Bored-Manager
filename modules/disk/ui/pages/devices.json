@@ -32,7 +32,7 @@
       "type": "chart",
       "title": "Throughput",
       "kind": "area",
-      "source": { "kind": "stream", "event": "series" },
+      "source": { "kind": "history", "stream": "disk", "keys": ["read", "write"], "liveEvent": "series" },
       "format": "rate",
       "series": [
         { "key": "read", "label": "Read" },

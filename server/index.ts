@@ -3,25 +3,24 @@ import type { IncomingMessage } from 'http'
 import { createServer } from 'http'
 import { join } from 'path'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { isAuthenticatedSession, unlock } from './auth'
+import { createSocketAuthorizer, isAuthenticatedSession } from './auth'
 import { internalErrorDetail } from './errors'
 import { applyHttpServerLimits, createHttpApp } from './http'
-import { cleanClose, currentSettings, registerRpc } from './ipc'
+import { cleanClose, currentSettings, registerRpc, updaterService } from './ipc'
 import {
   acquirePidFile,
+  launchDetachedReplacement,
   RequestTracker,
   withinDeadline
 } from './lifecycle'
 import { log, startLogSession } from './log'
 import { RPC_LIMITS, RpcRouter } from './rpc'
-import {
-  deriveAllowedHostnames,
-  requestHostAllowed,
-  requestOriginAllowed
-} from './security'
+import { deriveAllowedHostnames } from './security'
+import { currentModuleAttribution } from './services/module-attribution'
 import { appRoot, dataDir, hardenDataPermissions } from './services/store'
-import { ensureDefaultAdmin, sessionIsCurrent } from './services/users'
-import { isOpenBind } from '@shared/types'
+import { ensureDefaultAdmin } from './services/users'
+import { createUpgradeGate } from './ws-upgrade'
+import { isOpenBind, SETTINGS_VERSION } from '@shared/types'
 
 /**
  * The Bored Manager server: one Express app for the built renderer and the
@@ -31,18 +30,8 @@ import { isOpenBind } from '@shared/types'
 
 const HEARTBEAT_MS = 30_000
 
-// Run from a terminal on the host to clear the login lockout. It only touches a
-// file, so it works whether or not a server is running.
-if (process.argv[2] === 'unlock') {
-  try {
-    unlock()
-    console.log('webUI unlocked')
-    process.exit(0)
-  } catch (error) {
-    console.error(`could not unlock webUI: ${error instanceof Error ? error.message : String(error)}`)
-    process.exit(1)
-  }
-}
+// `unlock` is its own entry (server/unlock.ts, built to out/server/unlock.mjs)
+// so clearing a login lockout doesn't need to load this whole module graph.
 
 const root = appRoot()
 startLogSession()
@@ -50,6 +39,11 @@ ensureDefaultAdmin()
 hardenDataPermissions()
 
 const pidLease = acquirePidFile(join(dataDir(), 'server.pid'))
+
+// Set by systemd on every unit it starts - the one reliable way to tell a
+// supervised run (Restart=on-failure brings the process back on its own)
+// from one started by hand or by the CLI's own `start`, where nothing will.
+const supervised = !!process.env['INVOCATION_ID']
 
 /** `--port 9999 --host 127.0.0.1`, the only flags the server takes. */
 function flag(name: string): string | undefined {
@@ -88,7 +82,7 @@ const requestSecurity = {
   devMode: process.env.BM_DEV === '1'
 }
 const requestTracker = new RequestTracker()
-const { app, api, session: sessionMiddleware, sessions } = createHttpApp(
+const { app, api, session: sessionMiddleware, sessions, sessionIdleMs } = createHttpApp(
   root,
   currentSettings,
   { security: requestSecurity, requestTracker, logger: log }
@@ -129,81 +123,23 @@ function readSession(req: IncomingMessage): Promise<{
   })
 }
 
-/**
- * Idle expiry over the socket. Every frame counts as activity, so the session
- * is read (which is where an expired one is noticed) and touched (which pushes
- * the deadline out) - the same thing an HTTP request does through `rolling`.
- */
-router.authorize = async (client, activity) => {
-  if (!currentSettings().auth.enabled) return true
-  const sid = client.sessionId
-  if (!sid) return false
-  const data = await sessions.get(sid)
-  if (
-    !data?.username ||
-    data.username !== client.username ||
-    !sessionIsCurrent(data.username, data.authVersion)
-  ) {
-    void sessions.revokeSession(sid).catch(() => {})
-    return false
-  }
-  if (activity && !(await sessions.touch(sid, data))) return false
-  return true
-}
+// Idle expiry over the socket, the WebSocket's half of `rolling`.
+router.authorize = createSocketAuthorizer(currentSettings, sessions, sessionIdleMs)
 
 let closing = false
-server.on('upgrade', (req, socket, head) => {
-  if (closing) {
-    socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
-    socket.destroy()
-    return
-  }
-  if (!requestHostAllowed(req, requestSecurity.allowedHosts)) {
-    socket.write('HTTP/1.1 421 Misdirected Request\r\nConnection: close\r\n\r\n')
-    socket.destroy()
-    log('rejected a WebSocket upgrade with an untrusted Host')
-    return
-  }
-  let pathname = '/'
-  try {
-    pathname = new URL(req.url ?? '/', 'http://localhost').pathname
-  } catch {
-    socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
-    socket.destroy()
-    return
-  }
-  if (pathname !== '/ws') {
-    socket.destroy()
-    return
-  }
-  void (async () => {
-    if (!requestOriginAllowed(req, requestSecurity)) {
-      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
-      socket.destroy()
-      log('rejected a WebSocket upgrade from another origin')
-      return
-    }
-    // The socket carries every call the UI makes, so it is gated exactly like
-    // /api is: no valid session while a login is required means no socket.
-    const found = await readSession(req)
-    if (currentSettings().auth.enabled && !isAuthenticatedSession(found)) {
-      if (found.sid) void sessions.revokeSession(found.sid).catch(() => {})
-      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
-      socket.destroy()
-      log('rejected a WebSocket upgrade without a session')
-      return
-    }
-    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req, found))
-  })().catch((error) => {
-    log(`failed to authorize a WebSocket upgrade: ${String(error)}`)
-    try {
-      socket.write('HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n')
-    } catch {
-      // The peer may already have gone away.
-    }
-    socket.destroy()
+server.on(
+  'upgrade',
+  createUpgradeGate({
+    wss,
+    security: requestSecurity,
+    isClosing: () => closing,
+    authRequired: () => currentSettings().auth.enabled,
+    readSession,
+    isAuthenticated: isAuthenticatedSession,
+    revokeSession: (sid) => void sessions.revokeSession(sid).catch(() => {}),
+    log
   })
-})
+)
 
 wss.on(
   'connection',
@@ -215,6 +151,14 @@ wss.on(
     const client = router.attach(ws)
     client.username = found?.username ?? null
     client.sessionId = found?.sid ?? null
+    // Sent before anything else on this socket - the client needs its clock
+    // offset (see HelloPayload) before any age/duration it renders can trust
+    // a server-issued timestamp.
+    client.send('push:hello', { version, buildTime, settingsVersion: SETTINGS_VERSION, now: Date.now() })
+    // Every browser that reconnects while the last update/restart's result is
+    // still unacknowledged gets to see it, not just whichever one asks first.
+    const pendingUpdateResult = updaterService.getPendingResult()
+    if (pendingUpdateResult) client.send('push:update-result', pendingUpdateResult)
     alive.add(ws)
     ws.on('pong', () => alive.add(ws))
     log(`client ${client.id} connected (${wss.clients.size} total)`)
@@ -236,7 +180,7 @@ const heartbeat = setInterval(() => {
 heartbeat.unref()
 
 router.registerHandler('app:ping', () => 'pong')
-registerRpc(router, api, sessions)
+registerRpc(router, api, sessions, restart)
 
 let shutdownPromise: Promise<void> | null = null
 
@@ -269,7 +213,11 @@ function closeWebSockets(): Promise<void> {
   })
 }
 
-function requestShutdown(reason: string, requestedCode: number): Promise<void> {
+function requestShutdown(
+  reason: string,
+  requestedCode: number,
+  afterRelease?: () => Promise<void>
+): Promise<void> {
   if (requestedCode !== 0) process.exitCode = requestedCode
   if (shutdownPromise) return shutdownPromise
   closing = true
@@ -295,6 +243,11 @@ function requestShutdown(reason: string, requestedCode: number): Promise<void> {
       if (!networkClosed) {
         log('network close deadline reached; terminating remaining connections')
         router.terminateAll()
+        // A refused upgrade is a real WebSocket that was never handed to the
+        // router, and an upgraded socket is no longer the HTTP server's to
+        // close - so neither escalation above can reach one whose peer is
+        // ignoring its close frame.
+        for (const ws of wss.clients) ws.terminate()
         server.closeAllConnections?.()
       }
 
@@ -311,19 +264,76 @@ function requestShutdown(reason: string, requestedCode: number): Promise<void> {
       process.exitCode = process.exitCode || 1
     } finally {
       pidLease.release()
+      // The replacement, if any, has to start after the PID file is gone -
+      // see launchDetachedReplacement - and before this process actually
+      // exits, or nothing would ever launch it.
+      if (afterRelease) {
+        try {
+          await afterRelease()
+        } catch (error) {
+          log(`could not launch a replacement process: ${internalErrorDetail(error)}`)
+        }
+      }
       process.exit(process.exitCode || 0)
     }
   })()
   return shutdownPromise
 }
 
+/**
+ * `app:restart`'s implementation. Systemd (or an equivalent launcher) gets a
+ * Restart=on-failure exit, same as before this existed. Anything else has no
+ * supervisor bringing the process back, so this process launches its own
+ * replacement before going down instead. The 200ms delay in both branches
+ * gives the RPC response to the `app:restart` call itself time to reach the
+ * browser before the socket carrying it starts closing.
+ */
+function restart(): void {
+  if (supervised) {
+    setTimeout(() => {
+      process.exitCode = 1
+      process.kill(process.pid, 'SIGTERM')
+    }, 200)
+    return
+  }
+  setTimeout(() => {
+    void requestShutdown('restart requested from the WebUI (unsupervised)', 0, () =>
+      launchDetachedReplacement(root, join(dataDir(), 'app.log'))
+    )
+  }, 200)
+}
+
 process.on('uncaughtException', (error) => {
   log(`FATAL uncaughtException: ${internalErrorDetail(error)}`)
   void requestShutdown('fatal uncaught exception', 1)
 })
+
+/**
+ * A rejected promise nobody awaited is logged, not fatal.
+ *
+ * Modules run inside this process, and a module's fire-and-forget work (a
+ * fleet job still resolving, a slow refresh in flight) can reject long after
+ * the module was switched off - most often because its context was revoked.
+ * Taking the server down for that means one browser tab disabling a module
+ * disconnects every machine, closes every terminal and drops every other
+ * user. The rejection is a bug in whoever forgot the `.catch`, and the log
+ * line is how it gets found; the process staying up is how everyone else
+ * keeps working. `uncaughtException` above stays fatal: that one really can
+ * leave the process in an unknown state.
+ *
+ * Registering this listener also disables Node's default `--unhandled-
+ * rejections=throw`, which would otherwise route the same rejection into
+ * uncaughtException and shut down anyway.
+ */
 process.on('unhandledRejection', (reason) => {
-  log(`FATAL unhandledRejection: ${internalErrorDetail(reason)}`)
-  void requestShutdown('fatal unhandled rejection', 1)
+  // The attribution rides the promise chain (AsyncLocalStorage), so a module
+  // that leaked this rejection is named even though its stack is long gone.
+  const owner = currentModuleAttribution()
+  log(
+    `unhandledRejection (ignored, but somebody forgot a catch)${
+      owner ? ` - leaked by module ${owner}` : ''
+    }: ${internalErrorDetail(reason)}`
+  )
 })
 
 server.listen(listenPort, listenHost, () => {

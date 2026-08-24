@@ -12,7 +12,15 @@ import { callAction } from '../action-runner'
 import { resolvePath } from '../binding'
 import type { BlockCtx } from '../BlockRenderer'
 import { errorMessage } from '@/lib/utils'
-import { FormFields, coerceFormValues, initialFieldState, type FieldState, type FormValues } from './form-fields'
+import {
+  FieldSeeds,
+  FormFields,
+  coerceFormValues,
+  initialFieldState,
+  toFieldValue,
+  type FieldState,
+  type FormValues
+} from './form-fields'
 
 const LEVELS: ReadonlySet<string> = new Set<ModuleCheckLevel>(['pass', 'info', 'warning', 'error'])
 
@@ -69,6 +77,26 @@ export function CheckFormBlockView({
   const [busy, setBusy] = React.useState<'check' | 'apply' | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [confirmOpen, setConfirmOpen] = React.useState(false)
+  /** Fields no longer open to `initialFrom` - see the same ref in FormBlock. */
+  const settled = React.useRef(new Set<string>())
+
+  // A switch invalidates any report and token from the old machine's instance,
+  // and a numeric field copied from it (a GPU's power cap, say) means something
+  // different on the new one - block.fields/ctx.scope are read fresh here, but
+  // re-running this for every scope reference would wipe the draft on every poll.
+  React.useEffect(() => {
+    setValues(initialFieldState(block.fields, ctx.scope))
+    settled.current = new Set()
+    setChecked(null)
+    setError(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ctx.machineId])
+
+  const seedField = React.useCallback((field: typeof block.fields[number], raw: unknown): void => {
+    if (settled.current.has(field.key)) return
+    settled.current.add(field.key)
+    setValues((s) => ({ ...s, [field.key]: toFieldValue(field, raw) }))
+  }, [])
 
   const scopeArgs = (block.argsFromScope ?? []).map((key) => resolvePath(ctx.scope, key))
   const danger = block.kind === 'danger'
@@ -128,10 +156,12 @@ export function CheckFormBlockView({
   return (
     <div className="flex flex-col gap-2.5">
       {block.title && <h4 className="text-sm font-medium">{block.title}</h4>}
+      <FieldSeeds fields={block.fields} moduleId={ctx.moduleId} visible={ctx.visible} onSeed={seedField} />
       <FormFields
         fields={block.fields}
         values={values}
         onChange={(key, value) => {
+          settled.current.add(key)
           setValues((s) => ({ ...s, [key]: value }))
           // What was applied has to be what the user read the report for, so
           // the report goes the moment the form stops matching it.

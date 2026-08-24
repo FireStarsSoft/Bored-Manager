@@ -1,8 +1,12 @@
 /**
  * How high this module will let a kernel limit be set. These are guard rails,
  * not the limits themselves: they stop a typo turning `fs.file-max` into
- * something that costs the machine its memory, and each one can be raised per
- * install for a machine that genuinely needs it.
+ * something that costs a machine its memory, and can be raised for this
+ * install of Bored Manager if one genuinely needs it.
+ *
+ * They live in the module's own settings (`ctx.configGet/Set`), not per-host
+ * data: raising a bound here raises it for every machine this app connects
+ * to, not just the one open when it was changed.
  */
 import type { ModuleContext } from '@shared/modules'
 

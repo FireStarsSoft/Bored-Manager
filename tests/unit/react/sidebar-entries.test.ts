@@ -66,7 +66,9 @@ describe('sidebarEntries', () => {
         id: 'disk',
         manifest: modules[0]!.manifest,
         pages: { devices: spec as never },
-        widgets: {}
+        widgets: {},
+        pageProblems: {},
+        widgetProblems: {}
       }
     ])
     expect(entries[0]?.specs.devices).toEqual(spec)

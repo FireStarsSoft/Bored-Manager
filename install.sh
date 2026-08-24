@@ -304,6 +304,11 @@ repair_app() {
   fi
   step 'Building the app...'
   npm run build
+  # run.sh rebuilds when a source file is newer than the bundle. Unpacking a
+  # release zip can leave sources with a later mtime than the file the build
+  # just wrote, so stamp it now rather than pay for a full rebuild on the very
+  # first start.
+  touch out/server/index.mjs
 }
 
 if [ "$REPAIR" -eq 1 ]; then
@@ -384,12 +389,16 @@ try_verify_zip() {
 }
 
 # --- in-place vs bootstrap ---------------------------------------------------
+# SCRIPT_DIR (set near the top of the script) is kept as-is here: find_tsx()
+# and find_seed_script() rely on it as a fallback for the rest of the run, and
+# clobbering it to "" whenever --source is a zip broke that fallback (needed
+# when the target install's own npm install could not fetch tsx).
 SCRIPT_PATH="${BASH_SOURCE[0]:-}"
 INPLACE=0
-SCRIPT_DIR=""
+INPLACE_DIR=""
 if [ -z "$SOURCE" ] && [ -n "$SCRIPT_PATH" ] && [ -f "$SCRIPT_PATH" ]; then
-  SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
-  if [ "$(pkg_name "$SCRIPT_DIR")" = 'bored-manager' ]; then
+  INPLACE_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+  if [ "$(pkg_name "$INPLACE_DIR")" = 'bored-manager' ]; then
     INPLACE=1
   fi
 fi
@@ -397,11 +406,12 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/bm-install.XXXXXX")"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
+CUSTOM_MODULES_KEEP="$TMP/custom-modules"
 
 SRC=""
 if [ "$INPLACE" -eq 1 ]; then
-  step "In-place install from $SCRIPT_DIR"
-  SRC="$SCRIPT_DIR"
+  step "In-place install from $INPLACE_DIR"
+  SRC="$INPLACE_DIR"
 else
   ZIP=""
   if [ -n "$SOURCE" ] && [ -f "$SOURCE" ]; then
@@ -428,32 +438,51 @@ else
     esac
   else
     step 'Resolving the latest GitHub release...'
+    API_URL='https://api.github.com/repos/FireStarsSoft/Bored-Manager/releases/latest'
     JSON=""
+    HTTP_STATUS=""
+    # -f/--fail would discard the body on a non-2xx status (including the 404
+    # a repo with no releases yet returns), which is exactly the case that
+    # needs telling apart from "the API was unreachable" below - so the plain
+    # status code is captured instead and checked explicitly.
     if command -v curl >/dev/null 2>&1; then
-      JSON="$(curl -fsSL -H 'User-Agent: bored-manager-installer' \
-        https://api.github.com/repos/FireStarsSoft/Bored-Manager/releases/latest || true)"
+      RESPONSE="$(curl -sSL --max-time 15 -H 'User-Agent: bored-manager-installer' \
+        -w '\n%{http_code}' "$API_URL" 2>/dev/null || true)"
+      HTTP_STATUS="$(printf '%s' "$RESPONSE" | tail -n 1)"
+      JSON="$(printf '%s' "$RESPONSE" | sed '$d')"
     else
-      JSON="$(wget -qO- --header='User-Agent: bored-manager-installer' \
-        https://api.github.com/repos/FireStarsSoft/Bored-Manager/releases/latest || true)"
+      WGET_HEADERS="$TMP/release-api-headers.txt"
+      JSON="$(wget -qO- --timeout=15 --server-response \
+        --header='User-Agent: bored-manager-installer' "$API_URL" 2>"$WGET_HEADERS" || true)"
+      HTTP_STATUS="$(grep -oE 'HTTP/[0-9.]+ [0-9]+' "$WGET_HEADERS" 2>/dev/null | tail -n 1 | awk '{print $2}')"
     fi
-    ASSET="$(printf '%s' "$JSON" | grep -oE 'https://[^"]+/bored-manager-[^"/]+\.zip' | grep -v '\.sha256$' | head -n 1 || true)"
-    SUM_ASSET="$(printf '%s' "$JSON" | grep -oE 'https://[^"]+/bored-manager-[^"/]+\.zip\.sha256' | head -n 1 || true)"
-    if [ -n "$ASSET" ]; then
-      ZIP="$TMP/source.zip"
-      step "Downloading $ASSET"
-      download "$ASSET" "$ZIP"
-      if [ -n "$SUM_ASSET" ]; then
-        download "$SUM_ASSET" "$ZIP.sha256"
-        try_verify_zip "$ZIP" "$ZIP.sha256"
-      else
-        try_verify_zip "$ZIP"
-      fi
-    else
+
+    if [ "$HTTP_STATUS" = '404' ]; then
       FALLBACK='https://codeload.github.com/FireStarsSoft/Bored-Manager/zip/refs/heads/main'
       ZIP="$TMP/source.zip"
-      step "No release asset found - downloading $FALLBACK"
+      step "No release published yet - downloading $FALLBACK"
       download "$FALLBACK" "$ZIP"
       echo "WARNING: source zip of main has no release checksum."
+    else
+      ASSET="$(printf '%s' "$JSON" | grep -oE 'https://[^"]+/bored-manager-[^"/]+\.zip' | grep -v '\.sha256$' | head -n 1 || true)"
+      SUM_ASSET="$(printf '%s' "$JSON" | grep -oE 'https://[^"]+/bored-manager-[^"/]+\.zip\.sha256' | head -n 1 || true)"
+      if [ "$HTTP_STATUS" = '200' ] && [ -n "$ASSET" ]; then
+        ZIP="$TMP/source.zip"
+        step "Downloading $ASSET"
+        download "$ASSET" "$ZIP"
+        if [ -n "$SUM_ASSET" ]; then
+          download "$SUM_ASSET" "$ZIP.sha256"
+          try_verify_zip "$ZIP" "$ZIP.sha256"
+        else
+          try_verify_zip "$ZIP"
+        fi
+      else
+        case "$HTTP_STATUS" in
+          ''|000) STATUS_DESC='unreachable' ;;
+          *) STATUS_DESC="status $HTTP_STATUS" ;;
+        esac
+        die "could not resolve the latest release from the GitHub API ($STATUS_DESC). Check your network connection, or pass --source <url-or-zip> to install a specific build."
+      fi
     fi
   fi
 
@@ -549,6 +578,50 @@ restore_user_data() {
   done
 }
 
+# A module is source code inside modules/, so copy_into() replacing that
+# folder wholesale from $SRC would take a module the user installed
+# themselves with it. Set aside every module that looks real (has a
+# module.json) before copy_into runs, then bring back whichever of them the
+# new version does not ship - a module present in both is left at the new
+# version, mirroring scripts/update.sh's step 5b.
+stage_custom_modules() {
+  local from="$1"
+  rm -rf "$CUSTOM_MODULES_KEEP"
+  [ -d "$from/modules" ] || return 0
+  mkdir -p "$CUSTOM_MODULES_KEEP"
+  local old name
+  shopt -s nullglob
+  for old in "$from"/modules/*; do
+    [ -d "$old" ] || continue
+    name="$(basename "$old")"
+    [ -f "$old/module.json" ] || continue
+    cp -a "$old" "$CUSTOM_MODULES_KEEP/"
+  done
+  shopt -u nullglob
+}
+
+restore_custom_modules() {
+  local to="$1"
+  [ -d "$CUSTOM_MODULES_KEEP" ] || return 0
+  mkdir -p "$to/modules"
+  local kept name
+  shopt -s nullglob
+  for kept in "$CUSTOM_MODULES_KEEP"/*; do
+    [ -d "$kept" ] || continue
+    name="$(basename "$kept")"
+    if [ -d "$to/modules/$name" ]; then
+      step "Module '$name' ships with the new version - keeping the new one."
+      continue
+    fi
+    if cp -a "$kept" "$to/modules/"; then
+      step "Custom module '$name' carried over."
+    else
+      echo "WARNING: could not carry the module '$name' over." >&2
+    fi
+  done
+  shopt -u nullglob
+}
+
 EXISTING=0
 if [ -e "$DIR" ]; then
   if is_bm_install "$DIR"; then
@@ -591,7 +664,9 @@ elif [ "$EXISTING" -eq 1 ]; then
   else
     step "Updating existing install at $DIR (keeping data/)"
     stop_running_app "$DIR"
+    stage_custom_modules "$DIR"
     copy_into "$SRC" "$DIR"
+    restore_custom_modules "$DIR"
   fi
 else
   step "Installing into $DIR"
@@ -629,10 +704,15 @@ else
   if systemctl --user daemon-reload \
      && systemctl --user enable bored-manager \
      && systemctl --user restart bored-manager; then
+    # Whether the service should survive logout depends on it being enabled,
+    # not on whether the HTTP probe below happens to catch it up in time -
+    # tying linger to that probe meant a slow-starting service never got it.
+    # $USER is unset in some non-login shells (a bare `su`, some containers),
+    # so it falls back to id -un rather than passing an empty username.
+    loginctl enable-linger "${USER:-$(id -un)}" 2>/dev/null \
+      || echo "WARNING: could not enable linger — the service will stop on logout"
     if wait_for_http "$SHOW_PORT"; then
       SERVICE_OK=1
-      loginctl enable-linger "$USER" 2>/dev/null \
-        || echo "WARNING: could not enable linger — the service will stop on logout"
     else
       echo "WARNING: bored-manager.service is enabled but http://127.0.0.1:${SHOW_PORT} did not answer."
       journalctl --user -u bored-manager -n 40 --no-pager 2>/dev/null || true

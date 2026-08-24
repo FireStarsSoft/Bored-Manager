@@ -124,7 +124,8 @@ describe('normalizeAppSettings', () => {
       port: 8686,
       host: '0.0.0.0',
       allowedHosts: ['manager.example.com', '192.168.1.10', '::1'],
-      trustProxy: true
+      trustProxy: true,
+      reconnectOnStart: false
     })
 
     const migrated = normalizeAppSettings({
@@ -135,9 +136,19 @@ describe('normalizeAppSettings', () => {
       port: 9000,
       host: '127.0.0.1',
       allowedHosts: [],
-      trustProxy: false
+      trustProxy: false,
+      reconnectOnStart: false
     })
     expect(migrated.settingsVersion).toBe(SETTINGS_VERSION)
+  })
+
+  it('keeps reconnectOnStart only when it is actually a boolean', () => {
+    expect(normalizeAppSettings({ server: { reconnectOnStart: true } }).server.reconnectOnStart).toBe(
+      true
+    )
+    expect(
+      normalizeAppSettings({ server: { reconnectOnStart: 'yes' } }).server.reconnectOnStart
+    ).toBe(false)
   })
 
   it('does not mutate imported input objects while migrating them', () => {

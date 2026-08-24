@@ -19,9 +19,9 @@ const OPTIONS: Array<{ value: Theme; label: string; icon: React.ReactNode }> = [
 ]
 
 export function ThemeToggle(): React.JSX.Element {
-  const theme = useApp((s) => s.settings?.theme) ?? 'dark'
+  const theme = useApp((s) => s.theme)
   const dark = useApp((s) => s.dark)
-  const updateSettings = useApp((s) => s.updateSettings)
+  const setTheme = useApp((s) => s.setTheme)
 
   return (
     <DropdownMenu>
@@ -38,7 +38,7 @@ export function ThemeToggle(): React.JSX.Element {
       <DropdownMenuContent align="end">
         <DropdownMenuRadioGroup
           value={theme}
-          onValueChange={(v) => void updateSettings({ theme: v as Theme })}
+          onValueChange={(v) => setTheme(v as Theme)}
         >
           {OPTIONS.map((o) => (
             <DropdownMenuRadioItem key={o.value} value={o.value}>

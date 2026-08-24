@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, SETTINGS_VERSION } from '@shared/types'
@@ -83,5 +83,30 @@ describe('seed-settings', () => {
     writeFileSync(file, '{"settingsVersion":6,"auth":', 'utf8')
     expect(() => seedSettingsFile(file, {})).toThrow(/invalid/)
     expect(readFileSync(file, 'utf8')).toBe('{"settingsVersion":6,"auth":')
+  })
+
+  /**
+   * This runs from install.sh and update.sh, where the machine can lose power
+   * or the install can be killed mid-write. A plain writeFileSync leaves a
+   * truncated settings.json that the server then refuses to boot from, with
+   * no second copy to fall back to - the same durable write the server uses
+   * for its own settings leaves one.
+   */
+  it('writes through a rename and leaves the backup the server recovers from', () => {
+    temp = createTestTempDir('seed-settings')
+    const dir = join(temp.path, 'data', 'user-settings')
+    const file = join(dir, 'settings.json')
+
+    // The folder is not created first: the seeder makes its own, which is
+    // what install.sh counts on for a first run.
+    const created = seedSettingsFile(file, { port: 8686, host: '0.0.0.0' })
+
+    expect(created.action).toBe('created')
+    expect(JSON.parse(readFileSync(`${file}.bak`, 'utf8'))).toEqual(
+      JSON.parse(readFileSync(file, 'utf8'))
+    )
+    // And the temporary file it renamed from is gone, rather than left in the
+    // folder for the next reader to trip over.
+    expect(readdirSync(dir).sort()).toEqual(['settings.json', 'settings.json.bak'])
   })
 })

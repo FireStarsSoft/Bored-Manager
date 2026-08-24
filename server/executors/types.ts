@@ -12,6 +12,12 @@ export interface ExecOptions {
   /** Combined stdout + stderr byte ceiling. */
   maxOutputBytes?: number
   signal?: AbortSignal
+  /**
+   * The command already carries the target-side timeout (see
+   * `remoteTimeoutPrefix`), so the executor must not add its own wrapper -
+   * only the same grace before it gives up at this end.
+   */
+  remoteTimeoutInCommand?: boolean
 }
 
 export interface ReadFileResult {
@@ -57,6 +63,15 @@ export interface ShellHandle extends StreamHandle {
 export interface Executor {
   readonly kind: 'local' | 'ssh'
   exec(command: string, opts?: ExecOptions): Promise<ExecResult>
+  /**
+   * The prefix that makes the target enforce `timeoutMs` itself, or '' when it
+   * cannot (a local child is killed by pid, and not every target has a usable
+   * `timeout`). A caller only needs this when the prefix has to go somewhere
+   * the executor cannot see - after `sudo`, where the wrapper must run as root
+   * to be allowed to signal what it started - and must then pass
+   * `remoteTimeoutInCommand` so the command is not wrapped twice.
+   */
+  remoteTimeoutPrefix?(timeoutMs?: number): string
   /** Optional zero-process fast path for files on the server's own Linux host. */
   readFiles?(paths: string[]): Promise<ReadFileResult[]>
   /** Long running command (e.g. docker logs -f). Killed on dispose. */

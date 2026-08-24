@@ -1,3 +1,4 @@
+import { DEFAULT_USERNAME } from '@shared/types'
 import type {
   ConnectionConfig,
   MachineStatus,
@@ -7,6 +8,7 @@ import type {
 } from '@shared/types'
 import { ConnectionManager, type ConnectOutcome } from './connection'
 import { MetricsHistoryService, machineIdFor } from './services/history'
+import type { ModuleMachineRuntime } from './services/modules-host'
 import { PackagesService } from './services/packages'
 import { SystemMetricsService } from './services/metrics'
 import { TopConsumersService } from './services/top'
@@ -27,7 +29,27 @@ export interface MachineContext {
   readonly systemMetrics: SystemMetricsService
   readonly topService: TopConsumersService
   readonly packagesService: PackagesService
+  /**
+   * The one object the modules host sees for this machine. Handed out by
+   * reference every time: ModulesHost compares runtimes by identity to tell
+   * "still the same machine" from "a replacement context after reconnect", so
+   * a fresh literal per call would cancel every activation (the 0.3.3-0.3.7
+   * regression where no module ever went live in production).
+   */
+  readonly moduleRuntime: ModuleMachineRuntime
   config: MachineConfig
+  /**
+   * The account that opened this target. The pool is shared by every browser,
+   * but a connection carries that account's credentials and sudo password, so
+   * with a login required the rest of the app uses this to decide who may see
+   * and drive it. With the login off there is only ever one account and this
+   * is always `bored-admin`.
+   *
+   * Set once, when the machine enters the pool: reconnecting does not change
+   * it, so a second account cannot take a live target over by connecting to
+   * the same host.
+   */
+  readonly owner: string
   revision: number
   savedConnectionId?: string
 }
@@ -68,10 +90,19 @@ export class MachinePool {
 
   constructor(private readonly options: MachinePoolOptions = {}) {}
 
-  async connect(config: ConnectionConfig): Promise<MachineConnectResult> {
+  /**
+   * `owner` only applies to a machine this call creates. Reconnecting an
+   * entry that is already in the pool keeps the account that opened it, so
+   * ownership cannot be taken over by connecting to the same host - callers
+   * that must refuse such an attempt check `get(id)?.owner` first.
+   */
+  async connect(
+    config: ConnectionConfig,
+    owner: string = DEFAULT_USERNAME
+  ): Promise<MachineConnectResult> {
     const id = machineIdFor(config.mode, config.host, config.username)
     const existing = this.machines.get(id)
-    const machine = existing ?? this.createMachine(id, config)
+    const machine = existing ?? this.createMachine(id, config, owner)
     const previousConfig = machine.config
     if (!existing) this.machines.set(id, machine)
 
@@ -109,10 +140,6 @@ export class MachinePool {
     return [...this.machines.values()].filter((machine) => machine.manager.connected)
   }
 
-  firstConnected(): MachineContext | undefined {
-    return this.values()[0]
-  }
-
   anyConnected(): boolean {
     return this.values().length > 0
   }
@@ -147,28 +174,40 @@ export class MachinePool {
     await Promise.allSettled(machines.map((machine) => machine.manager.disconnect()))
   }
 
-  private createMachine(id: string, config: ConnectionConfig): MachineContext {
+  private createMachine(
+    id: string,
+    config: ConnectionConfig,
+    owner: string
+  ): MachineContext {
     const manager = this.options.createManager?.() ?? new ConnectionManager()
     const history = new MetricsHistoryService(id)
     const machine: MachineContext = {
       id,
       manager,
       history,
+      moduleRuntime: { id, manager, history },
+      owner,
+      // `core:<collector>:<machine>`: the services tracker reads everything
+      // before the first `:` as the poller's owner, so a name starting with
+      // the collector filed the app's own two busiest pollers under
+      // 'system-metrics' and 'top-consumers' - owners no filter and no doc
+      // knows about. The machine goes last so `core:<collector>` stays the
+      // stable prefix, the way the machine-less `core:services` already reads.
       systemMetrics: new SystemMetricsService(
         (snapshot) => this.options.onSystem?.(id, snapshot),
         manager,
-        `system-metrics:${id}`
+        `core:system-metrics:${id}`
       ),
       topService: new TopConsumersService(
         (snapshot) => this.options.onTop?.(id, snapshot),
         manager,
-        `top-consumers:${id}`
+        `core:top-consumers:${id}`
       ),
       packagesService: new PackagesService(
         (data) => this.options.onPackageLog?.(id, data),
         (state) => this.options.onPackageState?.(id, state),
         manager,
-        `packages:${id}`
+        id
       ),
       config: this.committedConfig(config),
       revision: 0,

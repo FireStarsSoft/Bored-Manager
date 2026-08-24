@@ -2,33 +2,35 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import type {
   AppSettings,
-  AuthSettings,
   AuthStatus,
   ConnectionConfig,
   ConnectionResult,
   ConnectionStatus,
   Density,
   MachineStatus,
-  ServerSettings,
   ServicesSnapshot,
   SystemSnapshot,
   TerminalInfo,
   Theme,
-  TopConsumersSnapshot,
-  UpdateSettings
+  TopConsumersSnapshot
 } from '@shared/types'
+import type { SettingsPatch } from '@shared/app-settings'
 import type { ModuleDescriptor } from '@shared/modules'
 import { api, type SavedSettings } from '@/lib/api'
+import { setServerOffset } from '@/lib/clock'
 import { clearModule, clearModuleBus } from '@/lib/module-bus'
 import { seedModuleSnapshots, subscribeModuleStreams, useModuleSpecs } from '@/lib/module-registry'
-import { errorMessage, pruneByAge } from '@/lib/utils'
+import { appendByTime, errorMessage, pruneByAge } from '@/lib/utils'
 import {
   reportActiveTab,
   startDocumentVisibilityTracking
 } from '@/lib/visibility'
-import { wsClient, type WsState } from '@/lib/ws-client'
+import { isTransportNoise, wsClient, type WsState } from '@/lib/ws-client'
 
-const HISTORY_MS = 5 * 60 * 1000
+/** Matches LIVE_WINDOW_SEC (src/lib/history.ts) and module-bus's own RING_MS -
+ * a window up to that long is served from this buffer, so it has to hold
+ * that much. */
+const HISTORY_MS = 10 * 60 * 1000
 
 /**
  * How many connection changes this browser started and has not finished. The
@@ -40,6 +42,26 @@ let selfChanging = 0
 let machineSeedGeneration = 0
 
 const ACTIVE_MACHINE_KEY = 'bm.activeMachine'
+/**
+ * Theme and density are per browser, not part of the shared settings document
+ * (see setSettingsFull): two people watching the same server should not fight
+ * over dark/light or font size. The server's copy is read once, as the
+ * starting point for a browser that has never chosen either.
+ */
+const THEME_KEY = 'bm.theme'
+const DENSITY_KEY = 'bm.density'
+const THEME_VALUES: readonly Theme[] = ['dark', 'light', 'system']
+const DENSITY_VALUES: readonly Density[] = ['low', 'medium', 'high']
+
+function readLocalTheme(): Theme | null {
+  const value = localStorage.getItem(THEME_KEY)
+  return (THEME_VALUES as readonly string[]).includes(value ?? '') ? (value as Theme) : null
+}
+
+function readLocalDensity(): Density | null {
+  const value = localStorage.getItem(DENSITY_KEY)
+  return (DENSITY_VALUES as readonly string[]).includes(value ?? '') ? (value as Density) : null
+}
 const SESSION_MACHINES_KEY = 'bm.sessionMachines'
 
 export interface SessionMachine {
@@ -129,17 +151,47 @@ function mergeSessionMachines(
 export type TabId = string
 
 /**
- * What a settings control may change. The nested blocks are merged over the
- * current value, so a card can save one field without restating the rest.
+ * What a settings control may change. Defined next to the merge that applies
+ * it, which now runs on the server - see `applySettingsPatch`.
  */
-export type SettingsPatch = Partial<Omit<AppSettings, 'server' | 'auth' | 'update'>> & {
-  server?: Partial<ServerSettings>
-  auth?: Partial<AuthSettings>
-  update?: Partial<UpdateSettings>
-}
+export type { SettingsPatch }
+
+/** Same hard backstop as module-bus's ring - see its comment on RING_MAX_SAMPLES. */
+const HISTORY_MAX_SAMPLES = 1200
+
+/**
+ * Machines this browser was just told dropped (push:conn-lost). The status
+ * diff in onStatus would otherwise announce the same disappearance a second
+ * time as "Another client disconnected ..." - two contradictory toasts for
+ * one event. Entries only matter for a few seconds; stale ones are harmless.
+ */
+const recentlyLost = new Map<string, number>()
+const RECENTLY_LOST_MS = 15_000
 
 function prune<T extends { t: number }>(arr: T[]): T[] {
-  return pruneByAge(arr, HISTORY_MS)
+  const byAge = pruneByAge(arr, HISTORY_MS)
+  return byAge.length > HISTORY_MAX_SAMPLES ? byAge.slice(-HISTORY_MAX_SAMPLES) : byAge
+}
+
+/**
+ * One series out of two, ordered by the timestamp the server put on each
+ * sample. Both come from the same collector - a seed fetched for the machine
+ * and whatever it pushed while that fetch was in flight - so a repeated `t` is
+ * the same sample twice, not two readings.
+ */
+function mergeByTime<T extends { t: number }>(seeded: T[], live: T[]): T[] {
+  if (live.length === 0) return seeded
+  const byTime = new Map<number, T>()
+  for (const sample of seeded) byTime.set(sample.t, sample)
+  for (const sample of live) byTime.set(sample.t, sample)
+  return [...byTime.values()].sort((a, b) => a.t - b.t)
+}
+
+/** The later of a seeded snapshot and one that arrived while it was fetched. */
+function newerOf<T extends { t: number }>(seeded: T | null, live: T | null): T | null {
+  if (!live) return seeded
+  if (!seeded) return live
+  return live.t >= seeded.t ? live : seeded
 }
 
 /** Everything a session collects, cleared on connect, disconnect and loss. */
@@ -151,6 +203,26 @@ function emptySession(): {
 } {
   clearModuleBus()
   return { system: [], topNow: null, servicesNow: null, terminals: [] }
+}
+
+/**
+ * Every call site that needs a fresh `modules:specs` routes through here
+ * instead of calling `useModuleSpecs.getState().refresh()` directly.
+ * `refresh()` now rejects on failure rather than swallowing it, so this is
+ * where that surfaces: a toast naming the problem, with its own Retry action,
+ * instead of a sidebar or module page that just stays empty with no reason
+ * given. Never rejects itself, so callers can `await` it unconditionally.
+ */
+function refreshModuleSpecs(): Promise<void> {
+  return useModuleSpecs
+    .getState()
+    .refresh()
+    .catch((err: unknown) => {
+      toast.error(`Could not load module pages: ${errorMessage(err)}`, {
+        id: 'module-specs-failed',
+        action: { label: 'Retry', onClick: () => void refreshModuleSpecs() }
+      })
+    })
 }
 
 interface AppState {
@@ -170,6 +242,10 @@ interface AppState {
   /** Compatibility view of the active machine for existing core components. */
   status: ConnectionStatus
   settings: AppSettings | null
+  /** This browser's colour scheme; per-device, independent of settings.theme (see setSettingsFull). */
+  theme: Theme
+  /** This browser's display density; per-device like theme. */
+  density: Density
   /** The theme after resolving 'system'; see applyTheme. */
   dark: boolean
   activeTab: TabId
@@ -186,7 +262,23 @@ interface AppState {
   /** Slow sections with a manual refresh in flight, keyed by settings key. */
   slowRefreshing: Record<string, boolean>
   terminals: TerminalInfo[]
+  /**
+   * Terminals opened from a `terminal` block, one entry per block instance
+   * still tracking a PTY - keyed by a stable id from the block and its scope,
+   * not by machine, so it survives an active-machine switch instead of
+   * orphaning the shell (see TerminalBlockView).
+   */
+  openBlockTerminals: Record<string, { terminalId: string; machineId: string }>
   connecting: boolean
+  /**
+   * Set while this browser is deliberately trading one session for another -
+   * switching the login on from Settings, then signing straight back in. The
+   * server closes the old socket with 4401 the moment the setting lands, which
+   * looks exactly like a session that expired; here a valid one is a fraction
+   * of a second away, so tearing the page down to the login form - and wiping
+   * the remembered machines on the way out - would be undoing work in progress.
+   */
+  reauthPending: boolean
 
   init(): Promise<void>
   /** Re-run auth/boot after a failed init without re-subscribing. */
@@ -214,10 +306,24 @@ interface AppState {
   setOverviewWindow(sec: number): void
   updateSettings(patch: SettingsPatch): Promise<SavedSettings>
   setSettingsFull(s: AppSettings): void
+  /** Sets this browser's theme; does not touch the shared settings document. */
+  setTheme(theme: Theme): void
+  /** Sets this browser's density; does not touch the shared settings document. */
+  setDensity(density: Density): void
   setModules(list: ModuleDescriptor[]): void
   /** Raises a toast; the signature predates sonner and is kept for its callers. */
   showNotice(kind: 'error' | 'info', text: string): void
+  /**
+   * A caught error on its way to a toast. Everything the connection produces
+   * on its own while the server is away stays quiet (see isTransportNoise) -
+   * this is what a catch block should call, in place of showNotice.
+   */
+  noticeError(err: unknown): void
+  /** See reauthPending; cleared by requireLogin and adoptSession either way. */
+  setReauthPending(pending: boolean): void
   refreshTerminals(): Promise<void>
+  /** Records or clears a block-opened terminal's `{terminalId, machineId}` entry. */
+  setBlockTerminal(key: string, value: { terminalId: string; machineId: string } | null): void
   refreshSlow(target: string): Promise<void>
 }
 
@@ -231,6 +337,8 @@ export const useApp = create<AppState>((set, get) => ({
   sessionMachines: readSessionMachines(),
   status: { connected: false },
   settings: null,
+  theme: readLocalTheme() ?? 'dark',
+  density: readLocalDensity() ?? 'medium',
   dark: document.documentElement.classList.contains('dark'),
   activeTab: 'overview',
   modules: [],
@@ -238,7 +346,9 @@ export const useApp = create<AppState>((set, get) => ({
   ...emptySession(),
   overviewWindow: 60,
   slowRefreshing: {},
+  openBlockTerminals: {},
   connecting: false,
+  reauthPending: false,
 
   async init() {
     if (get().initialized) return
@@ -248,29 +358,90 @@ export const useApp = create<AppState>((set, get) => ({
     // asked again after it came back: the server may have been restarted, or
     // the target machine may have been connected from another browser.
     wsClient.onStateChange = (server) => set({ server })
-    wsClient.onReconnected = () => void get().reseed().catch((err) => get().showNotice('error', errorMessage(err)))
-    wsClient.onUnauthorized = (reason) =>
+    // The server can accept the socket and close it with 4401 in the same
+    // breath (a session that went stale while the browser was away), which
+    // cuts this reseed off mid-flight. requireLogin is already saying what
+    // happened, so saying "the server connection dropped" as well is only
+    // confusing.
+    // A reseed cut off by the socket going away again needs no announcement:
+    // it is retried by the next open, because that open lands right back here.
+    wsClient.onReconnected = () => void get().reseed().catch((err) => get().noticeError(err))
+    wsClient.onUnauthorized = (reason) => {
+      // The 4401 this browser asked for by switching the login on. adoptSession
+      // is already on its way with the session that replaces it.
+      if (get().reauthPending) return
       get().requireLogin(
         reason === 'login required'
           ? 'This server now requires a login.'
           : 'Your session expired. Please log in again.'
       )
+    }
 
     // Subscriptions live on the client, not on the socket, so they are set up
     // once and survive both a reconnect and a new login.
+    //
+    // Sent by every socket the moment it opens (see HelloPayload) - the
+    // offset it establishes has to be current before anything else renders an
+    // age or duration off a server timestamp, so this is the very first thing
+    // subscribed here.
+    api.app.onHello(({ now, version }) => {
+      setServerOffset(now - Date.now())
+      // __APP_VERSION__ is baked into this bundle at build time, so it never
+      // changes while the tab is open - a mismatch means the server has
+      // moved on (update or plain restart) since this tab last loaded. An
+      // open terminal is the only state a reload would actually lose (PTY
+      // sessions outlive the drawer, but not the page), so reload right away
+      // when none are open, otherwise leave a dismissable way to do it by
+      // hand. `id` keeps a stale reconnect from stacking duplicate toasts.
+      if (version === __APP_VERSION__) return
+      if (Object.keys(get().openBlockTerminals).length === 0) {
+        location.reload()
+        return
+      }
+      toast.info(`Bored Manager is now running version ${version}. Reload this tab to match it.`, {
+        id: 'stale-version',
+        duration: Infinity,
+        action: { label: 'Reload', onClick: () => location.reload() }
+      })
+    })
+    // Pushed on every socket that connects while the last update/restart's
+    // result is unacknowledged - a page loaded fresh and a tab that merely
+    // reconnected both get it this way, unlike the old one-shot RPC pulled
+    // once in boot(), which only the first browser to load a page ever saw.
+    api.update.onResult((result) => {
+      if (result.ok) {
+        const quarantined = (result.quarantined ?? []).filter(Boolean)
+        const extra = quarantined.length
+          ? `. These modules could not be built against the new version and were moved to modules-disabled/: ${quarantined.join(', ')}`
+          : ''
+        get().showNotice(
+          'info',
+          `Bored Manager was updated${result.version ? ` to version ${result.version}` : ''}${extra}. Reload the page to use it.`
+        )
+      } else {
+        get().showNotice('error', `Update failed: ${result.error || 'see data/update.log'}`)
+      }
+      void api.update.consumeResult().catch(() => {})
+    })
     api.metrics.onSystem(({ machineId, data }) => {
       if (machineId === get().activeMachineId) {
-        set((st) => ({ system: prune([...st.system, data]) }))
+        set((st) => ({ system: prune(appendByTime(st.system, data)) }))
       }
     })
     api.metrics.onTop(({ machineId, data }) => {
       if (machineId === get().activeMachineId) set({ topNow: data })
     })
     api.metrics.onServices((s) => set({ servicesNow: s }))
+    // Settings are one document shared by every browser, so a write from any
+    // of them has to reach the rest - otherwise this tab keeps the copy it
+    // loaded and reverts their change the next time it saves anything. Theme
+    // and density are the exception; setSettingsFull leaves them alone.
+    api.settings.onChanged((next) => get().setSettingsFull(next))
     // Every module's declared streams land in the module bus, not here.
     subscribeModuleStreams(() => get().activeMachineId)
     api.modules.onListChanged((list) => get().setModules(list))
     api.connection.onLost(({ machineId }) => {
+      recentlyLost.set(machineId, Date.now())
       const machine = get().machines.find((entry) => entry.machineId === machineId)
       get().showNotice(
         'error',
@@ -283,11 +454,18 @@ export const useApp = create<AppState>((set, get) => ({
       const nextIds = new Set(machines.map((machine) => machine.machineId))
       const sessionMachines = mergeSessionMachines(get().sessionMachines, machines)
       const current = get().activeMachineId
-      const preferred =
-        (current && nextIds.has(current) ? current : null) ??
-        (storedActiveMachine() && nextIds.has(storedActiveMachine()!) ? storedActiveMachine() : null) ??
-        machines[0]?.machineId ??
-        null
+      // A machine that was active and drops out of the pool is gone, not "pick
+      // another one for the user" - falling back to machines[0] here was the
+      // silent auto-switch that pointed a stale drawer/selection/terminal at
+      // the wrong host. That fallback only makes sense when nothing was active
+      // yet (first connect), which is the `else` branch below.
+      const preferred = current
+        ? nextIds.has(current)
+          ? current
+          : null
+        : ((storedActiveMachine() && nextIds.has(storedActiveMachine()!) ? storedActiveMachine() : null) ??
+            machines[0]?.machineId ??
+            null)
       const activeRevisionChanged =
         preferred != null &&
         preferred === current &&
@@ -299,7 +477,7 @@ export const useApp = create<AppState>((set, get) => ({
 
       set({ machines, sessionMachines })
       void (async () => {
-        if (newlyLive) await useModuleSpecs.getState().refresh()
+        if (newlyLive) await refreshModuleSpecs()
         if (preferred !== current || activeRevisionChanged) {
           await get().setActiveMachine(preferred)
           return
@@ -307,7 +485,7 @@ export const useApp = create<AppState>((set, get) => ({
         set({
           status: machines.find((machine) => machine.machineId === preferred) ?? { connected: false }
         })
-      })().catch((err) => get().showNotice('error', errorMessage(err)))
+      })().catch((err) => get().noticeError(err))
 
       if (selfChanging === 0) {
         if (activeRevisionChanged && preferred) {
@@ -327,6 +505,12 @@ export const useApp = create<AppState>((set, get) => ({
         }
         for (const machine of before) {
           if (!nextIds.has(machine.machineId)) {
+            // push:conn-lost already toasted "Connection ... was lost" for
+            // this drop; announcing the same disappearance again as another
+            // client's doing would be a second, contradictory message.
+            if (Date.now() - (recentlyLost.get(machine.machineId) ?? 0) < RECENTLY_LOST_MS) {
+              continue
+            }
             get().showNotice(
               'info',
               `Another client disconnected ${machine.label ?? machine.host ?? machine.machineId}`
@@ -335,7 +519,15 @@ export const useApp = create<AppState>((set, get) => ({
         }
       }
     })
-    api.terminals.onExit(() => void get().refreshTerminals())
+    api.terminals.onExit(({ id }) => {
+      void get().refreshTerminals()
+      // A block-opened terminal's entry has to go the moment its PTY does,
+      // even while the block that opened it is not mounted (its drawer is
+      // closed, its machine is not the active one) - otherwise reopening it
+      // later renders a dead xterm instead of the "open shell" button.
+      const stale = Object.entries(get().openBlockTerminals).find(([, v]) => v.terminalId === id)
+      if (stale) get().setBlockTerminal(stale[0], null)
+    })
     startDocumentVisibilityTracking(() => get().activeTab)
 
     await get().startSession()
@@ -366,31 +558,30 @@ export const useApp = create<AppState>((set, get) => ({
   async boot() {
     await wsClient.connect()
     let settings = await api.settings.get()
-    // First run: pick density from the actual screen resolution.
-    if (!settings.densityAutoDetected) {
-      const w = window.screen.width * (window.devicePixelRatio || 1)
-      const density: Density = w >= 2304 ? 'high' : w >= 1728 ? 'medium' : 'low'
-      settings = await api.settings.set({ ...settings, density, densityAutoDetected: true })
+    // This browser's own choice always wins; the server is only consulted the
+    // first time it has none, and only to seed a starting point for it.
+    let density = readLocalDensity()
+    if (!density) {
+      // First run: pick density from the actual screen resolution, the same
+      // way the server used to for every browser before this was per-device.
+      if (!settings.densityAutoDetected) {
+        const w = window.screen.width * (window.devicePixelRatio || 1)
+        density = w >= 2304 ? 'high' : w >= 1728 ? 'medium' : 'low'
+        settings = await api.settings.patch({ density, densityAutoDetected: true })
+      } else {
+        density = settings.density
+      }
+      localStorage.setItem(DENSITY_KEY, density)
     }
-    applyDensity(settings.density)
-    applyTheme(settings.theme)
-    set({ settings, overviewWindow: settings.historyWindow })
+    let theme = readLocalTheme()
+    if (!theme) {
+      theme = settings.theme
+      localStorage.setItem(THEME_KEY, theme)
+    }
+    applyDensity(density)
+    applyTheme(theme)
+    set({ settings, theme, density, overviewWindow: settings.historyWindow })
     await get().reseed()
-
-    // First start after an update: report what the update script did.
-    const result = await api.update.consumeResult()
-    if (result?.ok) {
-      const quarantined = (result.quarantined ?? []).filter(Boolean)
-      const extra = quarantined.length
-        ? `. These modules could not be built against the new version and were moved to modules-disabled/: ${quarantined.join(', ')}`
-        : ''
-      get().showNotice(
-        'info',
-        `Bored Manager was updated${result.version ? ` to version ${result.version}` : ''}${extra}`
-      )
-    } else if (result) {
-      get().showNotice('error', `Update failed: ${result.error || 'see data/update.log'}`)
-    }
   },
 
   async adoptSession() {
@@ -400,13 +591,17 @@ export const useApp = create<AppState>((set, get) => ({
       wsClient.disconnect()
       await get().boot()
     } catch (err) {
-      get().showNotice('error', errorMessage(err))
+      get().noticeError(err)
+    } finally {
+      // However that went, a 4401 from here on is a real one again.
+      set({ reauthPending: false })
     }
   },
 
   requireLogin(reason) {
     wsClient.disconnect()
     set({
+      reauthPending: false,
       auth: { authEnabled: true, authenticated: false, username: null, locked: false },
       settings: null,
       machines: [],
@@ -433,20 +628,37 @@ export const useApp = create<AppState>((set, get) => ({
    * back instead of starting from an empty page.
    */
   async reseed() {
-    const [machines, modules] = await Promise.all([api.connection.status(), api.modules.list()])
-    get().setModules(modules)
-    // setModules already kicks this off, but does not wait for it - seeding
-    // right after needs the specs (a module's `streams`) to already be there.
-    await useModuleSpecs.getState().refresh()
+    const [machines, modules, settings] = await Promise.all([
+      api.connection.status(),
+      api.modules.list(),
+      // A reconnect can span a settings change (another browser, a restart);
+      // without this the tab carries its pre-disconnect copy forward.
+      api.settings.get()
+    ])
+    // Everything is asked for before any of it is applied. A socket that goes
+    // away mid-reseed - a restart that drains twice, an update script that
+    // starts the server, stops it and starts it again - used to leave the tab
+    // holding the new module list beside the old machine list, with a machine
+    // selected the server no longer had. Seeding also needs the specs (a
+    // module's `streams`) to be there, which setModules only kicks off.
+    await refreshModuleSpecs()
     const sessionMachines = mergeSessionMachines(get().sessionMachines, machines)
-    set({ machines, sessionMachines })
+    get().setSettingsFull(settings)
+    get().setModules(modules)
+    // A boot whose reseed was cut off left the error screen up with nothing to
+    // take it down again; the reconnect that follows ends up here.
+    set({ machines, sessionMachines, initError: null })
     const current = get().activeMachineId
     const stored = storedActiveMachine()
-    const active =
-      (current && machines.some((machine) => machine.machineId === current) ? current : null) ??
-      (stored && machines.some((machine) => machine.machineId === stored) ? stored : null) ??
-      machines[0]?.machineId ??
-      null
+    // Same rule as onStatus: only fall back to machines[0] when nothing was
+    // active before this reseed, not when the active machine just dropped out.
+    const active = current
+      ? machines.some((machine) => machine.machineId === current)
+        ? current
+        : null
+      : ((stored && machines.some((machine) => machine.machineId === stored) ? stored : null) ??
+          machines[0]?.machineId ??
+          null)
     if (!active) {
       persistActiveMachine(null)
       api.ui.setActiveMachine(null)
@@ -474,7 +686,7 @@ export const useApp = create<AppState>((set, get) => ({
       set({ machines, sessionMachines, activeTab: 'overview' })
       // Specs were fetched at boot while nothing was live; pages exist only
       // after activate(), which connect just awaited on the server.
-      await useModuleSpecs.getState().refresh()
+      await refreshModuleSpecs()
       if (res.machineId) await get().setActiveMachine(res.machineId)
       reportActiveTab('overview')
       return res
@@ -499,7 +711,7 @@ export const useApp = create<AppState>((set, get) => ({
       const machines = await api.connection.status()
       const sessionMachines = mergeSessionMachines(get().sessionMachines, machines)
       set({ machines, sessionMachines })
-      await useModuleSpecs.getState().refresh()
+      await refreshModuleSpecs()
       if (res.machineId) await get().setActiveMachine(res.machineId)
       return res
     } finally {
@@ -511,11 +723,19 @@ export const useApp = create<AppState>((set, get) => ({
   async disconnect(machineId) {
     const id = machineId ?? get().activeMachineId
     if (!id) return
+    const wasActive = id === get().activeMachineId
     selfChanging++
     try {
       await api.connection.disconnect(id)
     } finally {
       selfChanging--
+    }
+    if (!wasActive) {
+      // Nothing about the active machine changed - a full reseed would still
+      // wipe and refetch its rings/bus/terminals for one pointless round-trip.
+      const machines = await api.connection.status()
+      set({ machines, sessionMachines: mergeSessionMachines(get().sessionMachines, machines) })
+      return
     }
     await get().reseed()
   },
@@ -542,7 +762,16 @@ export const useApp = create<AppState>((set, get) => ({
     const history = await api.metrics.history(machine.machineId)
     if (generation !== machineSeedGeneration || get().activeMachineId !== machine.machineId) return
     seedModuleSnapshots(history.modules)
-    set({ system: history.system, topNow: history.top, servicesNow: history.services })
+    // The collectors do not stop while this fetch is in flight, and the tab is
+    // already listening as the new machine: what arrived in between is newer
+    // than anything the reply can hold. Replacing the session with the reply
+    // threw those samples away - on a slow link, the first seconds of a chart
+    // stayed empty even though the data was already here.
+    set((st) => ({
+      system: prune(mergeByTime(history.system, st.system)),
+      topNow: newerOf(history.top, st.topNow),
+      servicesNow: newerOf(history.services, st.servicesNow)
+    }))
     await get().refreshTerminals()
     reportActiveTab(get().activeTab)
   },
@@ -557,34 +786,42 @@ export const useApp = create<AppState>((set, get) => ({
     set({ overviewWindow: sec })
   },
 
+  /**
+   * Send only what changed. The merge is the server's: merging here would
+   * merge into whatever copy this tab loaded, so saving one toggle would
+   * quietly restore every other setting to how it looked back then - undoing
+   * whatever another browser had changed in between.
+   */
   async updateSettings(patch) {
-    const cur = get().settings
-    if (!cur) throw new Error('settings have not been loaded yet')
-    const next: AppSettings = {
-      ...cur,
-      ...patch,
-      refresh: { ...cur.refresh, ...(patch.refresh ?? {}) },
-      slowRefresh: { ...cur.slowRefresh, ...(patch.slowRefresh ?? {}) },
-      overviewWidgets: { ...cur.overviewWidgets, ...(patch.overviewWidgets ?? {}) },
-      overviewLayout: patch.overviewLayout ?? cur.overviewLayout,
-      collectors: { ...cur.collectors, ...(patch.collectors ?? {}) },
-      detailPolling: { ...cur.detailPolling, ...(patch.detailPolling ?? {}) },
-      history: { ...cur.history, ...(patch.history ?? {}) },
-      server: { ...cur.server, ...(patch.server ?? {}) },
-      auth: { ...cur.auth, ...(patch.auth ?? {}) },
-      update: { ...cur.update, ...(patch.update ?? {}) }
-    }
-    const saved = await api.settings.set(next)
-    applyDensity(saved.density)
-    applyTheme(saved.theme)
-    set({ settings: saved })
+    if (!get().settings) throw new Error('settings have not been loaded yet')
+    const saved = await api.settings.patch(patch)
+    get().setSettingsFull(saved)
     return saved
   },
 
   setSettingsFull(s) {
-    applyDensity(s.density)
-    applyTheme(s.theme)
-    set({ settings: s })
+    // Theme and density are per-device (see readLocalTheme/readLocalDensity)
+    // and deliberately not applied here: this runs for every settings change
+    // from any browser, and re-applying s.theme/s.density would overwrite
+    // what this browser chose for itself with whatever the server happens to
+    // still hold as its seed value.
+    // The Overview's picker follows the configured default until somebody
+    // moves it, so a change in Settings has to be visible without a reload.
+    const previous = get().settings
+    const followWindow = previous?.historyWindow !== s.historyWindow
+    set({ settings: s, ...(followWindow ? { overviewWindow: s.historyWindow } : {}) })
+  },
+
+  setTheme(theme) {
+    localStorage.setItem(THEME_KEY, theme)
+    applyTheme(theme)
+    set({ theme })
+  },
+
+  setDensity(density) {
+    localStorage.setItem(DENSITY_KEY, density)
+    applyDensity(density)
+    set({ density })
   },
 
   setModules(list) {
@@ -597,12 +834,21 @@ export const useApp = create<AppState>((set, get) => ({
     set({ modules: list, enabledModules: enabled })
     // Whatever changed the list - install, uninstall, reload, enable, disable
     // - the pages and widgets it renders from need a fresh copy too.
-    void useModuleSpecs.getState().refresh()
+    void refreshModuleSpecs()
   },
 
   showNotice(kind, text) {
     if (kind === 'error') toast.error(text)
     else toast.info(text)
+  },
+
+  noticeError(err) {
+    if (isTransportNoise(err, get().server)) return
+    get().showNotice('error', errorMessage(err))
+  },
+
+  setReauthPending(pending) {
+    set({ reauthPending: pending })
   },
 
   async refreshTerminals() {
@@ -613,8 +859,17 @@ export const useApp = create<AppState>((set, get) => ({
       )
       set({ terminals })
     } catch (err) {
-      get().showNotice('error', errorMessage(err))
+      get().noticeError(err)
     }
+  },
+
+  setBlockTerminal(key, value) {
+    set((st) => {
+      const next = { ...st.openBlockTerminals }
+      if (value) next[key] = value
+      else delete next[key]
+      return { openBlockTerminals: next }
+    })
   },
 
   // The owning module pushes the fresh snapshot itself, so this only has to
@@ -627,7 +882,7 @@ export const useApp = create<AppState>((set, get) => ({
     try {
       await api.metrics.refreshSlow(machineId, target)
     } catch (err) {
-      get().showNotice('error', errorMessage(err))
+      get().noticeError(err)
     } finally {
       set((st) => ({ slowRefreshing: { ...st.slowRefreshing, [target]: false } }))
     }
@@ -656,6 +911,6 @@ export function applyTheme(theme: Theme): void {
 
 /** Registered once for the lifetime of the page. */
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-  const theme = useApp.getState().settings?.theme
+  const theme = useApp.getState().theme
   if (theme === 'system') applyTheme(theme)
 })

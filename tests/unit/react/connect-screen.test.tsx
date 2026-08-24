@@ -7,6 +7,7 @@ import { ConnectScreen } from '@/screens/ConnectScreen'
 const mocks = vi.hoisted(() => ({
   connect: vi.fn(),
   showNotice: vi.fn(),
+  noticeError: vi.fn(),
   listSaved: vi.fn(async () => []),
   info: vi.fn(async () => ({ platform: 'win32', version: 'test' }))
 }))
@@ -16,7 +17,8 @@ vi.mock('@/state/store', () => ({
     selector({
       connect: mocks.connect,
       connecting: false,
-      showNotice: mocks.showNotice
+      showNotice: mocks.showNotice,
+      noticeError: mocks.noticeError
     })
 }))
 
@@ -24,7 +26,6 @@ vi.mock('@/lib/api', () => ({
   api: {
     connection: {
       listSaved: mocks.listSaved,
-      getCredentials: vi.fn(),
       deleteSaved: vi.fn()
     },
     app: { info: mocks.info }

@@ -12,7 +12,7 @@
               "type": "chart",
               "title": "Utilisation & temperature",
               "kind": "area",
-              "source": { "kind": "stream", "event": "series" },
+              "source": { "kind": "history", "stream": "gpu", "keys": ["util", "temp"], "liveEvent": "series" },
               "series": [
                 { "key": "util", "label": "Utilisation", "format": "pct", "axis": "left", "color": "gpu" },
                 { "key": "temp", "label": "Temperature", "format": "temp", "axis": "right", "color": "warning" }

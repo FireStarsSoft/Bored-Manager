@@ -13,9 +13,13 @@ import type { SensorKind, SensorReading } from '@shared/types'
  * the kind and the raw value keeps the sysfs unit.
  */
 const HWMON_FALLBACK = [
-  'for h in /sys/class/hwmon/hwmon*; do',
+  'for h in ${TM_HWMON_GLOB:-/sys/class/hwmon/hwmon*}; do',
   '[ -r "$h/name" ] || continue;',
   'n=$(cat "$h/name" 2>/dev/null);',
+  // Two hwmon devices commonly share a name (two NVMe drives are both
+  // "nvme"): the device's own hwmonN id keeps their chip identities apart,
+  // the same way sensors -u's own chip ids (coretemp-isa-0000) already do.
+  'c="$n-${h##*/}";',
   'for f in "$h"/temp*_input "$h"/fan*_input "$h"/in*_input "$h"/power*_input "$h"/curr*_input; do',
   '[ -r "$f" ] || continue;',
   'b=${f%_input};',
@@ -24,7 +28,7 @@ const HWMON_FALLBACK = [
   '[ -r "${b}_max" ] && mx=$(cat "${b}_max" 2>/dev/null);',
   '[ -r "${b}_crit" ] && cr=$(cat "${b}_crit" 2>/dev/null);',
   'v=$(cat "$f" 2>/dev/null);',
-  'echo "$n|${b##*/}|$l|$v|$mx|$cr";',
+  'echo "$c|${b##*/}|$l|$v|$mx|$cr";',
   'done;',
   'done'
 ].join(' ')
@@ -36,9 +40,26 @@ const HWMON_FALLBACK = [
 export const SENSORS_CMD = `__tm_sensors=$(sensors -u 2>/dev/null); echo "$__tm_sensors"`
 export const HWMON_CMD = `if [ -z "$__tm_sensors" ]; then ${HWMON_FALLBACK}; fi`
 
-/** coretemp-isa-0000 -> coretemp, nvme-pci-0100 -> nvme */
+/**
+ * coretemp-isa-0000 -> coretemp, nvme-pci-0100 -> nvme. A hwmon-fallback chip
+ * (nvme-hwmon3) has no such suffix to strip: its hwmon id is already the
+ * minimal disambiguator, so leaving it in place here is correct - two hwmon
+ * devices sharing a name never reach the ambiguous-short-name case below.
+ */
 function shortChip(chip: string): string {
   return chip.replace(/-(?:isa|pci|virtual|acpi|i2c|spi|mdio|scsi|usb|platform|hid|thermal)-\w+$/, '')
+}
+
+/**
+ * Common CPU-package hwmon driver names (Intel coretemp, AMD k10temp/k8temp/
+ * zenpower, ARM SoC cpu_thermal). Not exhaustive - it only has to catch the
+ * boards where toKindPoint's series cap would otherwise silently drop core
+ * temperatures behind an alphabetically-earlier chip (e.g. "amdgpu").
+ */
+const CPU_CHIP_RE = /^(?:coretemp|k10temp|k8temp|zenpower|cpu[-_]?thermal)/i
+
+export function isCpuChip(chip: string): boolean {
+  return CPU_CHIP_RE.test(shortChip(chip))
 }
 
 interface KindSpec {

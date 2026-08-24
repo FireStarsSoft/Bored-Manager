@@ -40,11 +40,6 @@ function inferSeries(data: ChartPoint[], limit: number): SeriesDef[] {
 
 const EMPTY_DATA: ChartPoint[] = []
 
-/**
- * Renders every declared `kind` (line/area/bar) as the app's one area-chart
- * primitive - `src/components/charts.tsx` does not have line/bar variants,
- * and the UI rules say to reuse it rather than start a second chart stack.
- */
 export function ChartBlockView({ block, ctx }: { block: ChartBlock; ctx: BlockCtx }): React.JSX.Element {
   const windowSec = block.window ?? ctx.windowSec
   return (
@@ -101,8 +96,8 @@ function LiveChart({
   const formatValue = React.useMemo(() => chartFormatter(block), [block])
 
   return compact ? (
-    <Sparkline data={data} series={series} formatValue={formatValue} />
+    <Sparkline data={data} series={series} formatValue={formatValue} kind={block.kind} stacked={block.stacked} />
   ) : (
-    <DetailChart data={data} series={series} formatValue={formatValue} />
+    <DetailChart data={data} series={series} formatValue={formatValue} kind={block.kind} stacked={block.stacked} />
   )
 }

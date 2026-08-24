@@ -3,7 +3,7 @@
     {
       "type": "conditional",
       "when": {
-        "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "sudo" },
+        "source": { "kind": "stream", "event": "tunables", "path": "sudo" },
         "op": "eq",
         "value": false
       },
@@ -23,25 +23,25 @@
         {
           "type": "stat",
           "label": "IPv4 entries",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "usage.neighEntries4" },
+          "source": { "kind": "stream", "event": "tunables", "path": "usage.neighEntries4" },
           "format": "number"
         },
         {
           "type": "stat",
           "label": "IPv6 entries",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "usage.neighEntries6" },
+          "source": { "kind": "stream", "event": "tunables", "path": "usage.neighEntries6" },
           "format": "number"
         },
         {
           "type": "meter",
           "label": "IPv4 table in use",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "usage.neighUsagePct" },
+          "source": { "kind": "stream", "event": "tunables", "path": "usage.neighUsagePct" },
           "format": "pct",
           "max": 100
         },
         {
           "type": "keyValue",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "current" },
+          "source": { "kind": "stream", "event": "tunables", "path": "current" },
           "rows": [
             { "key": "net.ipv4.neigh.default.gc_thresh1", "label": "IPv4 gc_thresh1 (never collect below)" },
             { "key": "net.ipv4.neigh.default.gc_thresh2", "label": "IPv4 gc_thresh2 (collect after 5s)" },
@@ -53,7 +53,7 @@
         },
         {
           "type": "keyValue",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "persisted" },
+          "source": { "kind": "stream", "event": "tunables", "path": "persisted" },
           "rows": [
             { "key": "net.ipv4.neigh.default.gc_thresh1", "label": "Persisted gc_thresh1" },
             { "key": "net.ipv4.neigh.default.gc_thresh2", "label": "Persisted gc_thresh2" },
@@ -70,25 +70,25 @@
         {
           "type": "stat",
           "label": "Open now",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "usage.filesOpen" },
+          "source": { "kind": "stream", "event": "tunables", "path": "usage.filesOpen" },
           "format": "number"
         },
         {
           "type": "stat",
           "label": "ulimit -n",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "usage.fdSoftLimit" },
+          "source": { "kind": "stream", "event": "tunables", "path": "usage.fdSoftLimit" },
           "format": "number"
         },
         {
           "type": "meter",
           "label": "Of fs.file-max",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "usage.fdUsagePct" },
+          "source": { "kind": "stream", "event": "tunables", "path": "usage.fdUsagePct" },
           "format": "pct",
           "max": 100
         },
         {
           "type": "keyValue",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "current" },
+          "source": { "kind": "stream", "event": "tunables", "path": "current" },
           "rows": [
             { "key": "fs.file-max", "label": "fs.file-max (system wide)" },
             { "key": "fs.nr_open", "label": "fs.nr_open (per process ceiling)" }
@@ -102,7 +102,7 @@
       "blocks": [
         {
           "type": "keyValue",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "current" },
+          "source": { "kind": "stream", "event": "tunables", "path": "current" },
           "rows": [
             { "key": "fs.inotify.max_user_watches", "label": "max_user_watches" },
             { "key": "fs.inotify.max_user_instances", "label": "max_user_instances" },
@@ -124,19 +124,19 @@
         {
           "type": "stat",
           "label": "Tracked connections",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "usage.conntrackCount" },
+          "source": { "kind": "stream", "event": "tunables", "path": "usage.conntrackCount" },
           "format": "number"
         },
         {
           "type": "meter",
           "label": "Of nf_conntrack_max",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "usage.conntrackUsagePct" },
+          "source": { "kind": "stream", "event": "tunables", "path": "usage.conntrackUsagePct" },
           "format": "pct",
           "max": 100
         },
         {
           "type": "keyValue",
-          "source": { "kind": "invoke", "method": "netTunables", "intervalKey": "network", "path": "current" },
+          "source": { "kind": "stream", "event": "tunables", "path": "current" },
           "rows": [
             { "key": "net.netfilter.nf_conntrack_max", "label": "nf_conntrack_max" },
             { "key": "net.core.somaxconn", "label": "somaxconn (accept queue)" },
@@ -214,7 +214,7 @@
       "blocks": [
         {
           "type": "keyValue",
-          "source": { "kind": "invoke", "method": "rulesEffective", "intervalKey": "network" },
+          "source": { "kind": "stream", "event": "rules" },
           "rows": [
             { "key": "maxGcThresh3", "label": "Highest neighbour threshold" },
             { "key": "maxFileMax", "label": "Highest fs.file-max / fs.nr_open" },
@@ -232,19 +232,19 @@
               "key": "maxGcThresh3",
               "label": "Highest neighbour threshold",
               "input": "number",
-              "help": "1024 to 16000000. Empty uses the default of 1000000."
+              "help": "1024 to 16000000, default 1000000. Leave empty to save the other bound(s) without changing this one."
             },
             {
               "key": "maxFileMax",
               "label": "Highest fs.file-max / fs.nr_open",
               "input": "number",
-              "help": "65536 to 500000000. Empty uses the default of 50000000."
+              "help": "65536 to 500000000, default 50000000. Leave empty to save the other bound(s) without changing this one."
             },
             {
               "key": "maxInotifyWatches",
               "label": "Highest inotify watches",
               "input": "number",
-              "help": "8192 to 100000000. Empty uses the default of 10000000."
+              "help": "8192 to 100000000, default 10000000. Leave empty to save the other bound(s) without changing this one."
             }
           ]
         },
@@ -258,6 +258,11 @@
               "kind": "danger"
             }
           ]
+        },
+        {
+          "type": "section",
+          "title": "These apply to Network on every machine this app connects to, not just the one open right now.",
+          "blocks": []
         }
       ]
     }

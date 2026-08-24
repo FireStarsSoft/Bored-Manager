@@ -1,13 +1,13 @@
 {
   "name": "bored-manager",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "description": "Bored Manager - web UI for Linux system processes, network, disk, sensors, packages, GPU, containers (Docker/Incus) and systemd services - local or remote over SSH",
   "type": "module",
   "private": true,
   "scripts": {
     "predev": "node scripts/licenses.mjs",
     "dev": "vite",
-    "dev:server": "BM_DEV=1 tsx watch --tsconfig tsconfig.node.json server/index.ts",
+    "dev:server": "node scripts/dev-server.mjs",
     "prebuild": "node scripts/licenses.mjs",
     "build": "vite build && vite build --config vite.config.server.ts",
     "build:renderer": "vite build",

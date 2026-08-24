@@ -228,8 +228,12 @@ export class DiskService {
       t,
       read: Math.round(totalReadRate),
       write: Math.round(totalWriteRate),
-      riops: totalReadIops,
-      wiops: totalWriteIops
+      // Same keys the live `series` point above uses - a `history`-kind chart
+      // reading this archive appends live samples from that point, and a
+      // mismatched key would show a field for half the chart and lose it at
+      // the seam.
+      readIops: totalReadIops,
+      writeIops: totalWriteIops
     })
 
     // Two streams for the same reason as in the Network module: the page needs

@@ -13,12 +13,13 @@ import { dataDir } from './services/store'
 
 const MAX_BYTES = 512_000
 
-let file: string | null = null
-
+/**
+ * Resolved on every call rather than cached: dataDir() follows BM_APP_ROOT, and
+ * a cached path taken before a test (or a wrapper) pointed that somewhere else
+ * would keep writing to the folder the very first log line happened to pick.
+ */
 function logFile(): string {
-  if (file) return file
-  file = join(dataDir(), 'app.log')
-  return file
+  return join(dataDir(), 'app.log')
 }
 
 /** Called once at startup: rotate an oversized log and mark the new run. */

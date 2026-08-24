@@ -5,3 +5,10 @@ bored-manager text eol=lf
 *.mjs text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+
+# Module folders are hashed byte for byte (server/services/modules-host.ts,
+# scripts/modules-lock.mjs). A CRLF checkout would make every shipped module
+# hash differently from modules.lock.json, so the host would call it 'modified'
+# and refuse to activate it. Same for the examples the docs tell people to copy.
+modules/** text eol=lf
+docs/examples/** text eol=lf

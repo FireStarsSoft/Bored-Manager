@@ -14,8 +14,10 @@
 import * as React from 'react'
 import {
   Area,
+  Bar,
   CartesianGrid,
-  AreaChart as RechartsAreaChart,
+  ComposedChart,
+  Line,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -144,6 +146,8 @@ export interface AreaChartProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Overlaid by default; `stacked` sums the series into bands. */
   type?: 'default' | 'stacked'
   fill?: 'gradient' | 'solid' | 'none'
+  /** What each series draws as. Area is the only one with a fill/gradient. */
+  chartKind?: 'area' | 'line' | 'bar'
   tooltipLabelFormatter?: (value: number) => string
 }
 
@@ -171,6 +175,7 @@ export function AreaChart({
   showTooltip = true,
   type = 'default',
   fill = 'gradient',
+  chartKind = 'area',
   tooltipLabelFormatter,
   className,
   ...other
@@ -208,7 +213,7 @@ export function AreaChart({
   return (
     <div className={cn('h-full w-full', className)} {...other}>
       <ResponsiveContainer width="100%" height="100%">
-        <RechartsAreaChart
+        <ComposedChart
           data={data}
           // Room for the topmost value label, which is centred on the top
           // gridline and would otherwise be clipped. Dual-axis: the right
@@ -291,6 +296,43 @@ export function AreaChart({
           {series.map((s) => {
             const color = categoryColors.get(s.category) ?? 'primary'
             const gradientId = `${areaId}-${s.category.replace(/[^a-zA-Z0-9]/g, '')}`
+            const yAxisId = hasRight ? { yAxisId: s.axis === 'right' ? 'right' : 'left' } as const : {}
+            if (chartKind === 'line') {
+              // Recharts' <Line> has no `stackId` in its own types - stacking
+              // lines is a bar/area idea to begin with, so `stacked` simply
+              // does not apply to this kind.
+              return (
+                <Line
+                  key={s.category}
+                  className={getColorClassName(color, 'stroke')}
+                  name={s.label ?? s.category}
+                  type="monotone"
+                  dataKey={s.category}
+                  {...yAxisId}
+                  stroke=""
+                  strokeWidth={1.5}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  isAnimationActive={false}
+                  connectNulls={false}
+                  dot={false}
+                />
+              )
+            }
+            if (chartKind === 'bar') {
+              return (
+                <Bar
+                  key={s.category}
+                  className={getColorClassName(color, 'fill')}
+                  name={s.label ?? s.category}
+                  dataKey={s.category}
+                  {...yAxisId}
+                  isAnimationActive={false}
+                  stackId={stacked ? 'stack' : undefined}
+                  fill=""
+                />
+              )
+            }
             return (
               <React.Fragment key={s.category}>
                 {/* The `text-*` class is what `currentColor` resolves against,
@@ -321,7 +363,7 @@ export function AreaChart({
                   name={s.label ?? s.category}
                   type="monotone"
                   dataKey={s.category}
-                  {...(hasRight ? { yAxisId: s.axis === 'right' ? 'right' : 'left' } : {})}
+                  {...yAxisId}
                   stroke=""
                   strokeWidth={1.5}
                   strokeLinejoin="round"
@@ -335,7 +377,7 @@ export function AreaChart({
               </React.Fragment>
             )
           })}
-        </RechartsAreaChart>
+        </ComposedChart>
       </ResponsiveContainer>
     </div>
   )

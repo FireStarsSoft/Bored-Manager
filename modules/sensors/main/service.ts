@@ -1,7 +1,7 @@
 import type { SensorKind, SensorsSnapshot } from '@shared/types'
 import type { ModuleContext, ModulePoller } from '@shared/modules'
 import { splitSections } from '@shared/shell'
-import { HWMON_CMD, SENSORS_CMD, parseSensors } from './probe'
+import { HWMON_CMD, SENSORS_CMD, isCpuChip, parseSensors } from './probe'
 
 const HISTORY_MS = 5 * 60 * 1000
 
@@ -34,7 +34,16 @@ export function toKindPoint(
   kind: SensorKind,
   limit = MAX_KIND_SERIES
 ): SensorSeriesPoint | null {
-  const rows = snap.sensors.filter((s) => s.kind === kind).slice(0, limit)
+  const matches = snap.sensors.filter((s) => s.kind === kind)
+  // Over the cap, a CPU-package chip (coretemp, k10temp, ...) always makes
+  // the cut - otherwise an alphabetically-earlier chip (e.g. "amdgpu") can
+  // fill every slot and silently drop every core temperature from the chart.
+  // Stable sort: ties (both CPU or both not) keep their original order.
+  const rows = (
+    matches.length > limit
+      ? [...matches].sort((a, b) => Number(isCpuChip(b.chip)) - Number(isCpuChip(a.chip)))
+      : matches
+  ).slice(0, limit)
   if (!rows.length) return null
   const point: SensorSeriesPoint = { t: snap.t }
   for (const s of rows) {

@@ -2,7 +2,6 @@ import * as React from 'react'
 import type { HistoryPoint, HistoryStream } from '@shared/types'
 import { api } from '@/lib/api'
 import { useApp } from '@/state/store'
-import { errorMessage } from '@/lib/utils'
 import { useDocumentVisible } from '@/lib/visibility'
 
 /** Windows up to this length are served from the live buffer in the store. */
@@ -62,7 +61,13 @@ export function useWindowedSeries<T extends { t: number }>(
   windowSec: number,
   live: T[],
   toPoint: (p: HistoryPoint) => T,
-  maxPoints = 600
+  maxPoints = 600,
+  /** A module's own history has no live tail to fall back on below the ring
+   * window (nothing seeds the bus under the archive's stream name), so its
+   * caller forces the archive query at every window instead of only above
+   * `LIVE_WINDOW_SEC`. The core `system` stream never sets this - `live` really
+   * is live for it. */
+  forceArchive = false
 ): T[] {
   const machineId = useApp((s) => s.activeMachineId)
   const machineRevision = useApp(
@@ -71,7 +76,7 @@ export function useWindowedSeries<T extends { t: number }>(
   const connected = useApp((s) => s.status.connected)
   const historyEnabled = useApp((s) => s.settings?.history.enabled ?? true)
   const documentVisible = useDocumentVisible()
-  const useArchive = connected && historyEnabled && windowSec > LIVE_WINDOW_SEC
+  const useArchive = connected && historyEnabled && (forceArchive || windowSec > LIVE_WINDOW_SEC)
   const [archive, setArchive] = React.useState<T[]>([])
   const toPointRef = React.useRef(toPoint)
   toPointRef.current = toPoint
@@ -84,18 +89,13 @@ export function useWindowedSeries<T extends { t: number }>(
     let cancelled = false
     const load = async (): Promise<void> => {
       try {
-        const now = Date.now()
         if (!machineId) return
-        const points = await api.history.query(
-          machineId,
-          stream,
-          now - windowSec * 1000,
-          now,
-          maxPoints
-        )
+        // The server computes `to = Date.now()` itself (see HelloPayload) -
+        // this browser's clock never enters into where the window lands.
+        const points = await api.history.query(machineId, stream, windowSec, maxPoints)
         if (!cancelled) setArchive(points.map(toPointRef.current))
       } catch (err) {
-        if (!cancelled) useApp.getState().showNotice('error', errorMessage(err))
+        if (!cancelled) useApp.getState().noticeError(err)
       }
     }
     void load()
@@ -118,7 +118,9 @@ export function useWindowedSeries<T extends { t: number }>(
   ])
 
   return React.useMemo(() => {
-    const cutoff = Date.now() - windowSec * 1000
+    // Relative to the live buffer's own newest point, not the wall clock -
+    // same reasoning as pruneByAge's default `now` (src/lib/utils.ts).
+    const cutoff = (live.at(-1)?.t ?? Date.now()) - windowSec * 1000
     const recent = live.filter((p) => p.t >= cutoff)
     if (!useArchive) return thin(recent, maxPoints)
     if (!archive.length) return thin(recent, maxPoints)

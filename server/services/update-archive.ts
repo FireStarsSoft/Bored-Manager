@@ -10,6 +10,10 @@ export const REQUIRED_UPDATE_ENTRIES: ReadonlyArray<{ path: string; directory?: 
   { path: 'package-lock.json' },
   { path: 'vite.config.ts' },
   { path: 'vite.config.server.ts' },
+  { path: 'tsconfig.json' },
+  { path: 'tsconfig.node.json' },
+  { path: 'tsconfig.test.json' },
+  { path: 'tsconfig.web.json' },
   { path: 'server/index.ts' },
   { path: 'server/ipc.ts' },
   { path: 'shared/types.ts' },
@@ -22,7 +26,8 @@ export const REQUIRED_UPDATE_ENTRIES: ReadonlyArray<{ path: string; directory?: 
   { path: 'install.sh' },
   { path: 'bored-manager' },
   { path: 'scripts/update.sh' },
-  { path: 'scripts/seed-settings.ts' }
+  { path: 'scripts/seed-settings.ts' },
+  { path: 'scripts/licenses.mjs' }
 ]
 
 export interface StructuralUpdateResult {

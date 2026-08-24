@@ -2,6 +2,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  utimesSync,
   writeFileSync
 } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -12,7 +13,9 @@ import {
   validateUpdateTree
 } from '../../../server/services/update-archive'
 import {
+  cleanupStaleUpdateWorkspaces,
   launchUpdateScript,
+  UPDATE_WORKSPACE_PREFIX,
   type UpdateLauncher,
   UpdaterService
 } from '../../../server/services/updater'
@@ -247,5 +250,99 @@ describe('systemd update handoff', () => {
       launchUpdateScript('/tmp/update.sh', [], temp.path, launcher)
     ).rejects.toThrow(/confirmed active/)
     expect(launcher.spawn).not.toHaveBeenCalled()
+  })
+})
+
+describe('stale update-workspace sweep', () => {
+  let sweepDir: TestTempDir
+
+  beforeEach(() => {
+    sweepDir = createTestTempDir('updater-sweep')
+  })
+
+  afterEach(() => {
+    sweepDir.cleanup()
+  })
+
+  it('removes only workspaces past maxAgeMs that carry the update prefix', () => {
+    const baseDir = sweepDir.path
+    const now = Date.now()
+    const hourMs = 60 * 60 * 1000
+    const stale = join(baseDir, `${UPDATE_WORKSPACE_PREFIX}stale`)
+    const fresh = join(baseDir, `${UPDATE_WORKSPACE_PREFIX}fresh`)
+    const other = join(baseDir, 'not-ours')
+    mkdirSync(stale)
+    mkdirSync(fresh)
+    mkdirSync(other)
+    const old = new Date(now - 2 * hourMs)
+    utimesSync(stale, old, old)
+    utimesSync(other, old, old)
+
+    cleanupStaleUpdateWorkspaces(baseDir, now, hourMs)
+
+    expect(existsSync(stale)).toBe(false)
+    expect(existsSync(fresh)).toBe(true)
+    expect(existsSync(other)).toBe(true)
+  })
+
+  it('runs the sweep once when UpdaterService is constructed', () => {
+    const baseDir = sweepDir.path
+    const stale = join(baseDir, `${UPDATE_WORKSPACE_PREFIX}stale`)
+    mkdirSync(stale)
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
+    utimesSync(stale, old, old)
+
+    new UpdaterService(() => undefined, baseDir)
+
+    expect(existsSync(stale)).toBe(false)
+  })
+})
+
+describe('pending update result', () => {
+  function writeResultFile(result: Record<string, unknown>): void {
+    const dir = join(temp.path, 'data')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'update-result.json'), JSON.stringify(result))
+  }
+
+  it('loads the result written by update.sh into memory at construction', () => {
+    writeResultFile({ ok: true, version: '2.0.0' })
+
+    const service = new UpdaterService(() => undefined)
+
+    expect(service.getPendingResult()).toEqual({ ok: true, version: '2.0.0' })
+  })
+
+  it('keeps returning the pending result until it is acknowledged, unlike a one-shot read', () => {
+    writeResultFile({ ok: true, version: '2.0.0' })
+    const service = new UpdaterService(() => undefined)
+
+    // Every socket that connects while it is pending asks independently -
+    // asking does not consume it the way the old disk-read-and-delete did.
+    expect(service.getPendingResult()).toEqual({ ok: true, version: '2.0.0' })
+    expect(service.getPendingResult()).toEqual({ ok: true, version: '2.0.0' })
+
+    expect(service.consumeResult()).toEqual({ ok: true, version: '2.0.0' })
+    expect(service.getPendingResult()).toBeNull()
+    expect(service.consumeResult()).toBeNull()
+    expect(existsSync(join(temp.path, 'data', 'update-result.json'))).toBe(false)
+  })
+
+  it('treats a corrupt result file as absent and removes it', () => {
+    const dir = join(temp.path, 'data')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'update-result.json'), '{not json')
+
+    const service = new UpdaterService(() => undefined)
+
+    expect(service.getPendingResult()).toBeNull()
+    expect(existsSync(join(dir, 'update-result.json'))).toBe(false)
+  })
+
+  it('has nothing pending when no result file was left behind', () => {
+    const service = new UpdaterService(() => undefined)
+
+    expect(service.getPendingResult()).toBeNull()
+    expect(service.consumeResult()).toBeNull()
   })
 })

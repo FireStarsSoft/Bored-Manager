@@ -2,6 +2,46 @@
 
 All notable changes to the GPU module. Versions are independent of the app's.
 
+## 2.3.6
+
+- Removed the dead `autoCapStatus` method. The Auto power cap page reads the
+  `autocap` stream, and a surface opened between emits is seeded from
+  `snapshots()` - the method had no caller.
+- README rewritten to describe how metrics are actually collected since 2.3.0:
+  one persistent `nvidia-smi -lms` stream per machine, with a per-tick poller
+  only as the fallback after repeated stream failures.
+
+## 2.3.5
+
+- **Fixed: the "Auto power cap" schedule form always opened on the built-in
+  defaults, so pressing "Save schedule" to change one of the two values quietly
+  reset the other** - a 60-second check interval went back to 10 seconds. Both
+  fields now start from the watcher's saved settings (using the new
+  `initialFrom` field source, which needs Bored Manager 0.4.0).
+
+## 2.3.4
+
+- **Fixed: every line the auto power-cap watcher logs was timestamped in the
+  server's own locale/timezone, not the viewer's.** It reads in the viewer's
+  own locale now.
+
+## 2.3.3
+
+- **Fixed: every chart (Utilisation, VRAM, Temperature, Power, and the
+  Overview cards) always showed the last five minutes regardless of the
+  page's chart window, and could never show more even with metrics history
+  enabled.** They now honour the window and can go back as far as history is
+  kept.
+
+## 2.3.2
+
+- **Fixed: the GPU pages and cards said "No GPU detected" until the next tick.**
+  What a freshly loaded page is seeded with was the whole history ring, but the
+  `snapshot` stream is declared as a single latest reading - so every path the
+  pages read resolved to nothing and they rendered their "no GPU" branch. With
+  the GPU interval paused, or its detail collector gated on a tab that was not
+  open, they stayed that way.
+
 ## 2.3.1
 
 - Persistence, clock lock and clock reset refuse an index that has no GPU reading, the same way a power-limit change already did — they no longer call `nvidia-smi` with a made-up card number.

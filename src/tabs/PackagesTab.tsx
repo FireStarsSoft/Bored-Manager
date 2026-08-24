@@ -21,7 +21,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Input } from '@/components/ui/input'
-import { cn, errorMessage, formatBytes } from '@/lib/utils'
+import { cn, formatBytes } from '@/lib/utils'
 import {
   historyColumns,
   historyRowId,
@@ -42,6 +42,7 @@ export function PackagesTab({ active }: { active: boolean }): React.JSX.Element 
     (s) => s.machines.find((machine) => machine.machineId === s.activeMachineId)?.revision ?? 0
   )
   const showNotice = useApp((s) => s.showNotice)
+  const noticeError = useApp((s) => s.noticeError)
 
   const [overview, setOverview] = React.useState<PackagesOverview | null>(null)
   const [loading, setLoading] = React.useState(false)
@@ -61,11 +62,11 @@ export function PackagesTab({ active }: { active: boolean }): React.JSX.Element 
     try {
       setOverview(await api.packages.overview(machineId))
     } catch (err) {
-      showNotice('error', errorMessage(err))
+      noticeError(err)
     } finally {
       setLoading(false)
     }
-  }, [machineId, status.connected, showNotice])
+  }, [machineId, status.connected, noticeError])
 
   React.useEffect(() => {
     loadedRef.current = false
@@ -111,13 +112,13 @@ export function PackagesTab({ active }: { active: boolean }): React.JSX.Element 
       void api.packages
         .state(machineId)
         .then(setOpState)
-        .catch((err) => showNotice('error', errorMessage(err)))
+        .catch(noticeError)
     }
     return () => {
       offLog()
       offState()
     }
-  }, [load, machineId, showNotice])
+  }, [load, machineId, noticeError, showNotice])
 
   React.useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight })
@@ -138,7 +139,7 @@ export function PackagesTab({ active }: { active: boolean }): React.JSX.Element 
       if (!machineId) return
       setSearchResults(await api.packages.search(machineId, q))
     } catch (err) {
-      showNotice('error', errorMessage(err))
+      noticeError(err)
     } finally {
       setSearching(false)
     }
@@ -161,6 +162,26 @@ export function PackagesTab({ active }: { active: boolean }): React.JSX.Element 
   const upgradeCols = React.useMemo(() => upgradableColumns(busy, runAction), [busy])
   const searchCols = React.useMemo(() => searchColumns(busy, runAction), [busy])
   const installedCols = React.useMemo(() => installedColumns(busy, setConfirm), [busy])
+
+  // "Unknown" and "none" look the same from here but are not the same answer:
+  // a probe that never finished is not evidence about the machine, and the
+  // server cached nothing, so the only thing this page needs to offer is
+  // another go.
+  if (overview?.probeFailed) {
+    return (
+      <div className="h-full overflow-y-auto p-3">
+        <Card className="flex flex-col items-start gap-3 p-4 text-sm text-muted-foreground">
+          <span>
+            Could not tell which package manager this machine uses - the probe did not come
+            back. Nothing was remembered, so trying again is all it takes.
+          </span>
+          <Button variant="secondary" size="sm" onClick={() => void load()} disabled={loading}>
+            <RefreshCw className={cn('size-3', loading && 'animate-spin')} /> Try again
+          </Button>
+        </Card>
+      </div>
+    )
+  }
 
   if (overview && manager === 'none') {
     return (

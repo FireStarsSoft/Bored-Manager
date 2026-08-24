@@ -12,7 +12,7 @@
               "type": "chart",
               "title": "Power",
               "kind": "area",
-              "source": { "kind": "stream", "event": "series" },
+              "source": { "kind": "history", "stream": "gpu", "keys": ["draw", "limit"], "liveEvent": "series" },
               "series": [
                 { "key": "draw", "label": "Draw", "unit": "W" },
                 { "key": "limit", "label": "Limit", "unit": "W" }

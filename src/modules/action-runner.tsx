@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { Loader2 } from 'lucide-react'
 import type { ActionSpec } from '@shared/module-ui'
-import { moduleCall } from '@/lib/modules'
+import { moduleCall, moduleCallOn } from '@/lib/modules'
 import { useApp } from '@/state/store'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -24,6 +24,23 @@ import { resolveActionArgs, resolvePath } from './binding'
  * rejecting (`processes.kill`, every Docker/GPU action). Throwing for that
  * shape here means every caller's `catch` handles both failure styles alike.
  */
+/**
+ * Same convention as `callAction` but against an explicit machine - for a
+ * caller (LogBlock's start) that must not retarget if the active machine
+ * changes before the call resolves.
+ */
+export async function callActionOn(
+  machineId: string,
+  moduleId: string,
+  method: string,
+  args: unknown[]
+): Promise<void> {
+  const result = await moduleCallOn<unknown>(machineId, moduleId, method, ...args)
+  if (result && typeof result === 'object' && 'ok' in result && (result as { ok: unknown }).ok === false) {
+    throw new Error((result as { error?: string }).error || `${method} failed`)
+  }
+}
+
 export async function callAction(moduleId: string, method: string, args: unknown[]): Promise<void> {
   const result = await moduleCall<unknown>(moduleId, method, ...args)
   if (result && typeof result === 'object' && 'ok' in result && (result as { ok: unknown }).ok === false) {
@@ -81,6 +98,14 @@ export function ActionButton({
     }
   }
 
+  // A row that has no value for what this action acts on is not something the
+  // action can be run against: the aggregate row of the Network module's
+  // bandwidth table stands for every socket with no owning process and
+  // carries `pid: null`, and a Terminate button there could only ever fail.
+  // The check is on `argsFromRow` alone - a literal `args` entry is the
+  // spec's own, not the row's.
+  const missingRowArg = (action.argsFromRow ?? []).some((key) => resolvePath(scope, key) == null)
+
   const handleClick = (): void => {
     // A prompt is itself a deliberate step, so it doubles as the confirmation
     // when a spec sets both - a second dialog right after would only annoy.
@@ -88,6 +113,8 @@ export function ActionButton({
     else if (action.confirm) setConfirmOpen(true)
     else void run()
   }
+
+  if (missingRowArg) return <></>
 
   return (
     <>
@@ -119,7 +146,13 @@ export function ActionButton({
           initialValue={action.prompt.initialKey ? String(resolvePath(scope, action.prompt.initialKey) ?? '') : ''}
           onSubmit={(value) => {
             setPromptOpen(false)
-            void run(action.prompt?.input === 'number' ? Number(value) : value)
+            // Empty stays empty rather than becoming 0 (and a stray character
+            // stays text rather than becoming NaN): the method decides what
+            // "nothing was entered" means, which it cannot do if the renderer
+            // has already turned it into a number.
+            const trimmed = value.trim()
+            const numeric = action.prompt?.input === 'number' && trimmed !== ''
+            void run(numeric ? Number(trimmed) : value)
           }}
         />
       )}

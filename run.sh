@@ -16,7 +16,12 @@ need_build=0
 if [ ! -f out/server/index.mjs ]; then
   need_build=1
 else
-  newer=$(find server shared src modules package.json vite.config.ts vite.config.server.ts \
+  # modules/ is deliberately not in this list. The build never reads it - a
+  # module's main half is compiled by esbuild at runtime into
+  # modules/<id>/.dist/main.mjs, and installs leave modules/<id>.backup-*/
+  # behind - so once any module has been activated, one of those files is
+  # always newer than the bundle and every start would rebuild the whole app.
+  newer=$(find server shared src package.json vite.config.ts vite.config.server.ts \
     -type f -newer out/server/index.mjs -print -quit 2>/dev/null || true)
   if [ -n "$newer" ]; then
     echo "==> Sources changed since the last build ($newer) - rebuilding..."

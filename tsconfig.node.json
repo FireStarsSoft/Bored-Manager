@@ -19,6 +19,12 @@
       "@shared/*": ["./shared/*"]
     }
   },
-  "include": ["server/**/*.ts", "shared/**/*.ts", "modules/*/main/**/*.ts"],
-  "exclude": ["modules/bmc/**", "modules/openwrt/**"]
+  // docs/examples/* is the worked module people are told to copy: it is typechecked
+  // with the built-ins so the example can never be the thing that does not compile.
+  "include": [
+    "server/**/*.ts",
+    "shared/**/*.ts",
+    "modules/*/main/**/*.ts",
+    "docs/examples/*/main/**/*.ts"
+  ]
 }

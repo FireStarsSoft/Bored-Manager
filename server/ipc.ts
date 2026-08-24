@@ -11,16 +11,18 @@ import type {
   ServicesSnapshot
 } from '@shared/types'
 import { DEFAULT_USERNAME, REFRESH_INTERVAL_MS } from '@shared/types'
+import { applySettingsPatch } from '@shared/app-settings'
 import { MODULE_ARCHIVE_MAX_BYTES } from '@shared/modules'
 import { registerAuthRoutes, usernameOf } from './auth'
 import { runCleanClose } from './clean-close'
 import { PublicError, ValidationError, internalErrorDetail } from './errors'
 import { HostKeyError } from './services/known-hosts'
-import { MachinePool, type MachineContext } from './machines'
+import { MachinePool, savedConnectionIdFor, type MachineConfig, type MachineContext } from './machines'
 import { registry } from './session-registry'
 import type { HttpApi } from './http'
 import { log } from './log'
-import type { RpcClient, RpcRouter } from './rpc'
+import type { EventDelivery, RpcClient, RpcRouter } from './rpc'
+import type { MutationResource } from './resource-coordinator'
 import {
   validateActiveTab,
   validateBoolean,
@@ -35,15 +37,17 @@ import {
   validateOpaqueId,
   validatePackageAction,
   validatePackageQuery,
+  validateSettingsPatch,
   validateSlowTarget,
   validateTerminalCreate,
   validateTerminalData,
   validateTerminalId,
   validateTerminalSize,
+  validateTransactionId,
   validateUserPasswordInput
 } from './rpc-validation'
 import * as users from './services/users'
-import { MetricsHistoryService } from './services/history'
+import { MetricsHistoryService, machineIdFor } from './services/history'
 import { Poller } from './services/poller'
 import { tracker as servicesTracker } from './services/services-tracker'
 import { TerminalService } from './services/terminals'
@@ -60,12 +64,94 @@ let shuttingDown = false
 const tearingDownMachines = new Set<string>()
 let cleanClosePromise: Promise<void> | null = null
 
-function send(channel: string, payload: unknown): void {
-  router?.broadcast(channel, payload)
+/**
+ * One log block's stream, shared by every client currently watching it. A
+ * `log` block with both `startMethod`/`stopMethod` routes through
+ * `module:logs:start`/`module:logs:stop` instead of calling the module
+ * directly (see LogBlock.tsx), so two browsers viewing the same stream attach
+ * to the one already running rather than fighting over start/stop, and a
+ * browser that vanishes without cleanup (closed tab, crash, lost network)
+ * still releases its hold when its socket closes.
+ */
+interface LogHold {
+  machineId: string
+  moduleId: string
+  stopMethod: string
+  args: unknown[]
+  clients: Set<RpcClient>
+}
+const logHolds = new Map<string, LogHold>()
+const clientLogKeys = new Map<RpcClient, Set<string>>()
+
+function logHoldKey(machineId: string, moduleId: string, stopMethod: string, args: unknown[]): string {
+  return `${machineId}\u0000${moduleId}\u0000${stopMethod}\u0000${JSON.stringify(args)}`
 }
 
-function sendToMachine(machineId: string, channel: string, payload: unknown): void {
-  router?.broadcastToMachine(machineId, channel, payload)
+function addLogHold(client: RpcClient, key: string, hold: LogHold): void {
+  hold.clients.add(client)
+  let keys = clientLogKeys.get(client)
+  if (!keys) {
+    keys = new Set()
+    clientLogKeys.set(client, keys)
+  }
+  keys.add(key)
+}
+
+/** Drops one client's hold on a log stream; stops it for real only once nobody else is watching it. */
+function releaseLogHold(client: RpcClient, key: string): void {
+  const hold = logHolds.get(key)
+  if (!hold) return
+  hold.clients.delete(client)
+  clientLogKeys.get(client)?.delete(key)
+  if (hold.clients.size > 0) return
+  logHolds.delete(key)
+  try {
+    void modulesHost.invokeMethod(hold.machineId, hold.moduleId, hold.stopMethod, hold.args)
+  } catch (err) {
+    log(`module:logs:stop ${hold.moduleId}.${hold.stopMethod}: ${internalErrorDetail(err)}`)
+  }
+}
+
+function send(channel: string, payload: unknown, delivery?: EventDelivery): void {
+  router?.broadcast(channel, payload, delivery)
+}
+
+/**
+ * A push about one machine, to the browsers viewing it - and only to the ones
+ * allowed to.
+ *
+ * `activeMachine` is set by the browser (`ui:activeMachine`), so matching on
+ * it says which machine a client is *showing*, never which machines it may
+ * use. Everything that goes through here is that machine's own business -
+ * its metrics, the stdout of a root shell running a package action, whatever
+ * its modules collected - so the audience is narrowed to the account that
+ * opened it, exactly as `requireMachine` narrows the calls a client can make.
+ * A machine no longer in the pool has no owner to check against and therefore
+ * no audience beyond the case where there are no accounts to tell apart.
+ */
+function sendToMachine(
+  machineId: string,
+  channel: string,
+  payload: unknown,
+  delivery?: EventDelivery
+): void {
+  router?.broadcastToMachine(machineId, channel, payload, {
+    ...delivery,
+    to: (client) => mayReceiveMachine(client, machineId) && (delivery?.to?.(client) ?? true)
+  })
+}
+
+/**
+ * Whether anything about `machineId` may be written to this socket. The one
+ * answer to that question - every path that puts a machine's data on a socket
+ * goes through here, so none of them can be the one that forgot.
+ *
+ * A machine that is not in the pool has no owner to check against and
+ * therefore no audience, except where there are no accounts to tell apart.
+ */
+function mayReceiveMachine(client: RpcClient, machineId: string): boolean {
+  const machine = machinePool.get(machineId)
+  return machine ? mayReach(client, machine.owner) : !appSettings.auth.enabled
 }
 
 export const appHistory = new MetricsHistoryService('_app')
@@ -77,13 +163,26 @@ export const machinePool = new MachinePool({
   },
   onTop: (machineId, snapshot) =>
     sendToMachine(machineId, 'push:top', { machineId, data: snapshot }),
-  onPackageLog: (machineId, data) => send('packages:log', { machineId, data }),
-  onPackageState: (machineId, state) => send('packages:state', { machineId, data: state }),
+  // Scoped to the browsers actually viewing that machine, like push:system.
+  // A package action's output is a root shell's stdout on one target: there is
+  // no reason for a browser looking at a different machine (or a different
+  // account) to receive it, and it is the stream a sudo prompt would surface
+  // in if anything ever echoed one.
+  onPackageLog: (machineId, data) => sendToMachine(machineId, 'packages:log', { machineId, data }),
+  onPackageState: (machineId, state) =>
+    sendToMachine(machineId, 'packages:state', { machineId, data: state }),
   onBeforeSwap: (machine) => teardownMachine(machine),
   onLost: (machine) => {
     teardownMachine(machine)
-    send('push:conn-lost', { machineId: machine.id })
-    send('push:conn-status', machinePool.list())
+    // The id is `user@host`: telling every account that alice's server just
+    // dropped is the same disclosure push:conn-status is sent per socket to
+    // avoid.
+    send('push:conn-lost', { machineId: machine.id }, {
+      // The machine is already out of the pool here, so its owner comes from
+      // the context rather than from mayReceiveMachine's lookup.
+      to: (client) => mayReach(client, machine.owner)
+    })
+    broadcastConnStatus()
     applyPollers()
   }
 })
@@ -95,13 +194,11 @@ let latestServices: ServicesSnapshot | null = null
  * What Bored Manager itself is costing right now (see services-tracker.ts).
  * Runs on the same clock as the system stream - it is app-wide upkeep, not
  * tied to any one tab, so unlike topService it is not gated by detailPolling.
+ * The tracker measures the server's own processes on the server's own host,
+ * so it needs no target machine - only a reason to be running (applyPollers).
  */
 const servicesPoller = new Poller('core:services', async () => {
-  const target =
-    machinePool.values().find((machine) => machine.config.mode === 'local') ??
-    machinePool.firstConnected()
-  if (!target) return
-  const snap = await servicesTracker.snapshot((cmd, opts) => target.manager.exec(cmd, opts))
+  const snap = await servicesTracker.snapshot()
   latestServices = snap
   send('push:services', snap)
   appHistory.add('services', {
@@ -112,13 +209,19 @@ const servicesPoller = new Poller('core:services', async () => {
   })
 })
 /**
- * A terminal belongs to the server, not to a browser: every client sees the
- * same shells, so its output is broadcast to all of them and a client that
- * opens one later catches up through `term:buffer`.
+ * A terminal belongs to the server, not to a browser: every browser signed in
+ * as the account that opened it sees the same shell, and one that opens the
+ * page later catches up through `term:buffer`. It is not broadcast wider than
+ * that - the output of a PTY is whatever somebody typed into a shell on their
+ * own machine, passwords included.
+ *
+ * `seq` rides along so a browser doing both at once - subscribing here and
+ * asking for the replay - can tell which of these events that replay already
+ * contained, rather than printing a block of the shell's output twice.
  */
 export const terminalService = new TerminalService(
-  (id, data) => send('term:data', { id, data }),
-  (id) => send('term:exit', { id }),
+  (id, data, owner, seq) => sendToOwner(owner, 'term:data', { id, data, seq }),
+  (id, owner) => sendToOwner(owner, 'term:exit', { id }),
   (machineId) => machinePool.get(machineId)?.manager
 )
 export const updaterService = new UpdaterService((s) => send('push:update', s))
@@ -131,15 +234,23 @@ export const updaterService = new UpdaterService((s) => send('push:update', s))
 export const modulesHost = new ModulesHost(
   appHistory,
   send,
-  (channel, fn) => router?.registerHandler(channel, fn),
+  // A module method is invoked as `(machineId, ...args)`, so the same
+  // ownership rule the core channels use applies here too: a module can do
+  // anything on the machine it is given (install a runtime, kill a process),
+  // which is not something another account gets to ask for.
+  (channel, fn) =>
+    router?.registerClientHandler(channel, (client, ...args: unknown[]) => {
+      if (typeof args[0] === 'string') requireMachine(client, args[0])
+      return fn(...args)
+    }),
   (channel) => router?.removeHandler(channel),
   (msg) => log(`[modules] ${msg}`),
-  (machineId) => {
-    const machine = machinePool.get(machineId)
-    return machine
-      ? { id: machine.id, manager: machine.manager, history: machine.history }
-      : undefined
-  },
+  // Must return the SAME object for the lifetime of a MachineContext: the
+  // host compares runtimes by identity (see MachineContext.moduleRuntime in
+  // machines.ts) to tell "still this machine" from "a replacement context
+  // after reconnect". A fresh literal per call made every activation look
+  // stale before it finished compiling, so no module ever went live.
+  (machineId) => machinePool.get(machineId)?.moduleRuntime,
   () => machinePool.values().map((machine) => machine.id),
   sendToMachine
 )
@@ -147,7 +258,18 @@ export const modulesHost = new ModulesHost(
 export const moduleInstaller = new ModuleInstallerService(
   modulesHost,
   (s) => send('push:modules', s),
-  () => send('push:modules-list', modulesHost.list()),
+  // Fires once every install, update, uninstall and rollback has finished.
+  // The set of enabled modules is an input to `applyPollers` - the Overview's
+  // top-consumers sweeps follow the Disk and Network modules - so a module
+  // arriving or leaving has to re-run it, exactly like the enable toggle
+  // does. Without this the core sweeps kept running for a module that was
+  // just uninstalled (or stayed off for one just installed) until some
+  // unrelated event - a tab switch, a settings write, a reconnect - happened
+  // to call `applyPollers` again.
+  () => {
+    applyPollers()
+    send('push:modules-list', modulesHost.list())
+  },
   () => appSettings.update.repo
 )
 
@@ -171,6 +293,50 @@ function withUsableAuth<T extends { auth?: AppSettings['auth'] }>(settings: T): 
  */
 function saveSettings(next: Partial<AppSettings>): AppSettings {
   return store.saveSettings(withUsableAuth(next))
+}
+
+/**
+ * Everything that changes the settings goes through here, because every
+ * browser is looking at the same document: without the push, a second tab
+ * keeps its copy from whenever it loaded and reverts this change the next
+ * time it saves anything at all.
+ */
+function commitSettings(next: Partial<AppSettings>): AppSettings {
+  appSettings = saveSettings(next)
+  appHistory.configure(appSettings.history)
+  for (const machine of machinePool.values()) machine.history.configure(appSettings.history)
+  send('push:settings', appSettings)
+  return appSettings
+}
+
+/**
+ * Settings the server only stores: nothing polls on them, no account sees
+ * them, and the other browsers hear about them through push:settings like any
+ * other write. A patch confined to these is safe to run while a module is
+ * installing, which matters because dragging one Overview card is a settings
+ * write - and it used to queue behind every module operation in the app.
+ */
+const PRESENTATION_SETTINGS = new Set([
+  'settingsVersion',
+  'theme',
+  'density',
+  'densityAutoDetected',
+  'historyWindow',
+  'overviewLayout'
+])
+
+/** Everything a settings write may reach when it is not one of the above. */
+const SETTINGS_RESOURCES: readonly MutationResource[] = ['modules', 'settings', 'users']
+
+/**
+ * Runs on the raw RPC arguments, before validation, so it says "no" to
+ * anything it does not recognise: a patch that is not a plain object, or is
+ * empty, takes the full set and is rejected by the validator moments later.
+ */
+function presentationOnly(patch: unknown): boolean {
+  if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) return false
+  const keys = Object.keys(patch)
+  return keys.length > 0 && keys.every((key) => PRESENTATION_SETTINGS.has(key))
 }
 
 function validatedSettings(value: unknown): AppSettings {
@@ -247,6 +413,33 @@ function closeSessionSockets(sessionId: string, reason: string): void {
   }
 }
 
+/**
+ * Close the sockets of every account other than the admin. Used when the
+ * login is switched off, which changes who each socket acts as.
+ */
+function closeNonAdminSockets(reason: string, except?: RpcClient): void {
+  if (!router) return
+  for (const client of router.sockets()) {
+    if (!client.username || client.username === DEFAULT_USERNAME) continue
+    if (client === except) client.closeAfterReply(4401, reason)
+    else client.close(4401, reason)
+  }
+}
+
+/** Disconnect and tear down every machine one account still has in the pool. */
+async function disconnectMachinesOf(username: string): Promise<void> {
+  const machines = machinePool.values().filter((machine) => machine.owner === username)
+  for (const machine of machines) {
+    teardownMachine(machine)
+    await machinePool.disconnect(machine.id)
+    log(`machine ${machine.id} disconnected with the account that opened it`)
+  }
+  if (machines.length === 0) return
+  if (!machinePool.anyConnected()) latestServices = null
+  applyPollers()
+  broadcastConnStatus()
+}
+
 function closeUserSockets(username: string, reason: string, except?: RpcClient): void {
   if (!router) return
   for (const client of router.sockets()) {
@@ -272,13 +465,81 @@ function ownerOf(client: RpcClient): string {
   return usernameOf({ username: client.username ?? undefined }, appSettings.auth.enabled)
 }
 
-function requireMachine(value: unknown): MachineContext {
+/**
+ * Whether account `who` may see and drive machines opened by `owner`.
+ *
+ * With the login off there is one account, so everything is shared - that is
+ * what "no login" means. With it on, a connection carries the credentials and
+ * the sudo password of whoever opened it, so it stays theirs; `bored-admin`
+ * (the account that cannot be deleted and administers the host) sees all of
+ * them, because somebody has to be able to clean up after a deleted user.
+ */
+function mayReachOwner(who: string, owner: string): boolean {
+  if (!appSettings.auth.enabled) return true
+  return who === owner || who === DEFAULT_USERNAME
+}
+
+/** Same check for a live client, whose account still has to be looked up. */
+function mayReach(client: RpcClient, owner: string): boolean {
+  return mayReachOwner(ownerOf(client), owner)
+}
+
+/**
+ * A connected machine `client` is allowed to use. Another account's machine
+ * answers exactly like one that is not connected: with a login required, its
+ * existence is not this client's business.
+ */
+function requireMachine(client: RpcClient, value: unknown): MachineContext {
   const id = validateMachineId(value)
   const machine = machinePool.get(id)
-  if (!machine?.manager.connected) {
+  if (!machine?.manager.connected || !mayReach(client, machine.owner)) {
     throw new PublicError('NOT_FOUND', `Machine "${id}" is not connected`, 404)
   }
   return machine
+}
+
+/** The pool as one client is allowed to see it. */
+function machinesFor(client: RpcClient): ReturnType<typeof machinePool.list> {
+  const visible = new Set(
+    machinePool
+      .values()
+      .filter((machine) => mayReach(client, machine.owner))
+      .map((machine) => machine.id)
+  )
+  return machinePool.list().filter((status) => visible.has(status.machineId))
+}
+
+/**
+ * The machine list, per socket. It cannot be one broadcast: a MachineStatus
+ * carries the host and the account it was opened with, and its id is
+ * `user@host`, so there is no version of it that is safe to send to somebody
+ * who may not use that machine.
+ */
+function broadcastConnStatus(): void {
+  if (!router) return
+  for (const client of router.sockets()) {
+    client.send('push:conn-status', machinesFor(client))
+  }
+}
+
+/**
+ * Managing accounts is `bored-admin`'s, not everyone's. The model is still
+ * flat - there are no roles - but "any account can reset the admin password,
+ * delete other accounts and switch the login off" is not a flat model, it is
+ * no model at all. With the login off there is only `bored-admin`, so nothing
+ * changes there.
+ */
+function requireAdmin(client: RpcClient, action: string): void {
+  if (!appSettings.auth.enabled || ownerOf(client) === DEFAULT_USERNAME) return
+  throw new PublicError('UNAUTHORIZED', `only "${DEFAULT_USERNAME}" can ${action}`, 403)
+}
+
+/** Send to the sockets of one account (every socket when the login is off). */
+function sendToOwner(owner: string, channel: string, payload: unknown): void {
+  if (!router) return
+  for (const client of router.sockets()) {
+    if (mayReach(client, owner)) client.send(channel, payload)
+  }
 }
 
 /**
@@ -352,6 +613,10 @@ function applyPollers(): void {
       machine.topService.poller.start(ms(appSettings.refresh.processes))
     } else {
       machine.topService.poller.stop()
+      // Otherwise `metrics:history` keeps answering with whatever this
+      // collector last measured, and a client that reconnects or switches to
+      // this machine sees processes that may not even be running any more.
+      machine.topService.reset()
     }
   }
   void modulesHost
@@ -396,7 +661,18 @@ function teardownMachine(
   }
 }
 
-export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionController): void {
+export function registerRpc(
+  rpc: RpcRouter,
+  api: HttpApi,
+  sessions: SessionController,
+  restart: () => void = () => {
+    // Fallback used by callers (mainly tests) that do not care about restart
+    // semantics: same exitCode+SIGTERM trick server/index.ts uses when it is
+    // running under systemd.
+    process.exitCode = 1
+    setTimeout(() => process.kill(process.pid, 'SIGTERM'), 200)
+  }
+): void {
   router = rpc
   registerAuthRoutes(api, currentSettings, {
     closeSession: (sid) => closeSessionSockets(sid, 'logged out')
@@ -408,7 +684,14 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
   appHistory.configure(appSettings.history)
   // A settings file written before modules existed carries a switch per
   // feature; a feature the user had turned off becomes a disabled module.
-  moduleInstaller.recoverPendingTransactions()
+  // Recovery reports what it could not finish on the install state (see
+  // recoverPendingTransactions), and anything that still escapes it must not
+  // be the reason the server never reaches server.listen().
+  try {
+    moduleInstaller.recoverPendingTransactions()
+  } catch (error) {
+    log(`interrupted module operations could not be recovered: ${internalErrorDetail(error)}`)
+  }
   modulesHost.init(store.takeLegacyDisabledModules())
   modulesHost.configure(appSettings, activeTabsByMachine())
   applyPollers()
@@ -419,20 +702,38 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
     log(
       `client ${client.id} left (machine ${client.activeMachine ?? 'none'}, tab ${client.activeTab ?? 'none'})`
     )
+    // A browser that vanished without ever sending module:logs:stop (closed
+    // tab, crash, lost network) must not leave its log holds running forever.
+    for (const key of clientLogKeys.get(client) ?? []) releaseLogHold(client, key)
+    clientLogKeys.delete(client)
     applyPollers()
   }
 
   // ---------- Connection ----------
 
+  /** What reconnectOnStart needs to redial this machine next time the server boots. */
+  const lastMachineFromConfig = (config: MachineConfig): store.LastMachine =>
+    config.mode === 'local'
+      ? { mode: 'local' }
+      : { mode: 'ssh', host: config.host, port: config.port, username: config.username }
+
   const connectTarget = async (
-    client: RpcClient,
+    owner: string,
     cfg: ConnectionConfig
   ): Promise<ConnectionResult> => {
     try {
-      const { machine, outcome } = await machinePool.connect(cfg)
+      // The pool is keyed by user@host, so "connect to a machine somebody
+      // else already opened" would otherwise swap the executor underneath
+      // them: their terminals are disposed, their module instances stop and
+      // the session continues with this client's sudo state.
+      const existing = machinePool.get(machineIdFor(cfg.mode, cfg.host, cfg.username))
+      if (existing?.manager.connected && !mayReachOwner(owner, existing.owner)) {
+        return { ok: false, error: 'Another account is connected to that machine' }
+      }
+      const { machine, outcome } = await machinePool.connect(cfg, owner)
       if (cfg.mode === 'ssh' && cfg.host && cfg.username) {
         try {
-          store.rememberConnection(ownerOf(client), {
+          store.rememberConnection(owner, {
             host: cfg.host,
             port: cfg.port || 22,
             username: cfg.username,
@@ -446,6 +747,11 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
         } catch (error) {
           log(`could not remember connection: ${internalErrorDetail(error)}`)
         }
+      }
+      try {
+        store.rememberLastMachine(owner, lastMachineFromConfig(machine.config))
+      } catch (error) {
+        log(`could not remember last machine: ${internalErrorDetail(error)}`)
       }
       machine.systemMetrics.reset()
       machine.topService.reset()
@@ -470,13 +776,13 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
       log(`connection failed: ${internalErrorDetail(err)}`)
       return { ok: false, error: 'Could not connect to the target' }
     } finally {
-      send('push:conn-status', machinePool.list())
+      broadcastConnStatus()
     }
   }
 
   rpc.registerClientHandler(
     'conn:connect',
-    (client, input: unknown) => connectTarget(client, validateConnectionConfig(input)),
+    (client, input: unknown) => connectTarget(ownerOf(client), validateConnectionConfig(input)),
     { resources: ['connection'] }
   )
 
@@ -500,35 +806,46 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
         hostKeyConfirmation === undefined
           ? saved
           : validateConnectionConfig({ ...saved, hostKeyConfirmation })
-      return connectTarget(client, cfg)
+      return connectTarget(ownerOf(client), cfg)
     },
     { resources: ['connection'] }
   )
 
-  rpc.registerHandler(
+  rpc.registerClientHandler(
     'conn:disconnect',
-    async (machineId: unknown): Promise<OkResult> => {
+    async (client, machineId: unknown): Promise<OkResult> => {
       const id = validateMachineId(machineId)
       const machine = machinePool.get(id)
+      // Disconnecting kills that account's terminals and module instances, so
+      // it is not something another account gets to do to them.
+      if (machine && !mayReach(client, machine.owner)) {
+        throw new PublicError('NOT_FOUND', `Machine "${id}" is not connected`, 404)
+      }
       try {
-        if (machine) teardownMachine(machine)
+        if (machine) {
+          teardownMachine(machine)
+          // A deliberate disconnect, unlike a dropped connection - it must
+          // not come back on its own the next time the server starts.
+          try {
+            store.forgetLastMachine(machine.owner, lastMachineFromConfig(machine.config))
+          } catch (error) {
+            log(`could not forget last machine: ${internalErrorDetail(error)}`)
+          }
+        }
         await machinePool.disconnect(id)
         if (!machinePool.anyConnected()) latestServices = null
         applyPollers()
         log(`machine ${id} disconnected`)
         return { ok: true }
       } finally {
-        send('push:conn-status', machinePool.list())
+        broadcastConnStatus()
       }
     },
     { resources: ['connection'] }
   )
 
-  rpc.registerHandler('conn:status', () => machinePool.list())
+  rpc.registerClientHandler('conn:status', (client) => machinesFor(client))
   rpc.registerClientHandler('conn:list', (client) => store.listConnections(ownerOf(client)))
-  rpc.registerClientHandler('conn:credentials', (client, id: unknown) =>
-    store.getSavedCredentials(ownerOf(client), validateOpaqueId(id, 'connection id'))
-  )
   rpc.registerClientHandler(
     'conn:delete',
     (client, id: unknown) => {
@@ -538,12 +855,42 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
     { resources: ['connection', 'users'] }
   )
 
+  /**
+   * Redial whatever `bored-admin` had open when the server last stopped -
+   * only with the setting on, and each browser opens no session of its own
+   * for this, so there is no other account to attribute it to. Runs in the
+   * background: an unreachable SSH host must not hold up server.listen(), and
+   * one bad target must not stop the rest from being tried.
+   */
+  async function reconnectOnStart(): Promise<void> {
+    if (!appSettings.server.reconnectOnStart) return
+    const targets = store.readLastMachines(DEFAULT_USERNAME)
+    for (const target of targets) {
+      const label = target.mode === 'local' ? 'the local machine' : `${target.username}@${target.host}`
+      try {
+        const cfg: ConnectionConfig | null =
+          target.mode === 'local'
+            ? { mode: 'local' }
+            : store.getSavedConnectionConfig(DEFAULT_USERNAME, savedConnectionIdFor(target) ?? '')
+        if (!cfg) {
+          log(`reconnect on start: skipping ${label} - no saved password`)
+          continue
+        }
+        const result = await connectTarget(DEFAULT_USERNAME, cfg)
+        if (!result.ok) log(`reconnect on start: could not reach ${label}: ${result.error}`)
+      } catch (error) {
+        log(`reconnect on start: ${label} failed: ${internalErrorDetail(error)}`)
+      }
+    }
+  }
+  void reconnectOnStart()
+
   // ---------- Metrics ----------
 
-  rpc.registerHandler(
+  rpc.registerClientHandler(
     'metrics:history',
-    (machineId: unknown): HistoryPayload => {
-      const machine = requireMachine(machineId)
+    (client, machineId: unknown): HistoryPayload => {
+      const machine = requireMachine(client, machineId)
       return {
         system: machine.systemMetrics.history,
         top: machine.topService.latest,
@@ -554,26 +901,25 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
   )
 
   // Manual refresh of a slow section; the owning module answers it.
-  rpc.registerHandler('metrics:refreshSlow', (machineId: unknown, target: unknown) =>
-    modulesHost.refreshSlow(validateMachineId(machineId), validateSlowTarget(target))
+  rpc.registerClientHandler('metrics:refreshSlow', (client, machineId: unknown, target: unknown) =>
+    modulesHost.refreshSlow(requireMachine(client, machineId).id, validateSlowTarget(target))
   )
 
   // ---------- Metrics history (data/metrics) ----------
 
-  rpc.registerHandler(
+  rpc.registerClientHandler(
     'history:query',
     (
+      client,
       machineId: unknown,
       stream: unknown,
-      fromMs: unknown,
-      toMs: unknown,
+      windowSec: unknown,
       maxPoints?: unknown
     ) => {
-      const id = validateMachineId(machineId)
-      const valid = validateHistoryQuery(stream, fromMs, toMs, maxPoints)
+      const valid = validateHistoryQuery(stream, windowSec, maxPoints)
       return valid[0] === 'services'
         ? appHistory.query(...valid)
-        : requireMachine(id).history.query(...valid)
+        : requireMachine(client, machineId).history.query(...valid)
     }
   )
   const combinedHistoryStats = (): HistoryStats => {
@@ -622,46 +968,82 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
   // `'<moduleId>/<pageId>'`; matching that back to a module is prefix-based
   // (see moduleTabActive).
   rpc.registerSend('ui:activeTab', (client, tab: unknown) => {
+    const previous = client.activeTab
     client.activeTab = validateActiveTab(tab)
     applyPollers()
+    // A module whose snapshots this socket was not being sent (see
+    // ModulesHost.emitDelivery) is caught up the moment one of its surfaces
+    // opens here, so the page starts from the current reading rather than
+    // whatever this browser last happened to hear. Marked replaceable for the
+    // same reason the live pushes are: if one arrives before this is written,
+    // the newer reading is the one worth sending.
+    if (
+      client.activeMachine &&
+      client.activeTab !== previous &&
+      // `activeMachine` was checked when it was set, but only against the pool
+      // as it stood then - a machine that had not connected yet was taken as
+      // reported. This is a push of that machine's data, so it answers the
+      // question again, here, where the data actually leaves.
+      mayReceiveMachine(client, client.activeMachine)
+    ) {
+      for (const event of modulesHost.catchUpEvents(
+        client.activeMachine,
+        client.activeTab,
+        previous
+      )) {
+        client.send(event.channel, event.payload, { replaceable: true })
+      }
+    }
   })
   rpc.registerSend('ui:activeMachine', (client, machineId: unknown) => {
-    client.activeMachine =
+    const id =
       machineId === null || machineId === undefined ? null : validateMachineId(machineId)
+    // A browser can only show a machine it may use. Taking the id on trust
+    // would let one account hold another's tab-gated collectors open - this
+    // is the set `applyPollers` reads - on top of asking for pushes it is not
+    // sent anyway (see sendToMachine). An id that is not in the pool is kept
+    // as reported: there is nobody to check it against, and the browser is
+    // allowed to name a machine that is still connecting.
+    const machine = id ? machinePool.get(id) : null
+    client.activeMachine = machine && !mayReach(client, machine.owner) ? null : id
     applyPollers()
   })
 
   // ---------- Packages ----------
 
-  rpc.registerHandler('packages:overview', (machineId: unknown) =>
-    requireMachine(machineId).packagesService.overview()
+  rpc.registerClientHandler('packages:overview', (client, machineId: unknown) =>
+    requireMachine(client, machineId).packagesService.overview()
   )
-  rpc.registerHandler('packages:search', (machineId: unknown, query: unknown) =>
-    requireMachine(machineId).packagesService.search(validatePackageQuery(query))
+  rpc.registerClientHandler('packages:search', (client, machineId: unknown, query: unknown) =>
+    requireMachine(client, machineId).packagesService.search(validatePackageQuery(query))
   )
-  rpc.registerHandler(
+  rpc.registerClientHandler(
     'packages:action',
-    (machineId: unknown, action: unknown, pkg?: unknown) => {
+    (client, machineId: unknown, action: unknown, pkg?: unknown) => {
       const valid = validatePackageAction(action, pkg)
-      return requireMachine(machineId).packagesService.runAction(...valid)
+      return requireMachine(client, machineId).packagesService.runAction(...valid)
     },
     { resources: ['packages'] }
   )
-  rpc.registerHandler(
+  rpc.registerClientHandler(
     'packages:cancel',
-    (machineId: unknown) =>
-      requireMachine(machineId).packagesService.cancelAction(),
+    (client, machineId: unknown) =>
+      requireMachine(client, machineId).packagesService.cancelAction(),
     { resources: ['packages'] }
   )
-  rpc.registerHandler('packages:state', (machineId: unknown) =>
-    requireMachine(machineId).packagesService.getState()
+  rpc.registerClientHandler('packages:state', (client, machineId: unknown) =>
+    requireMachine(client, machineId).packagesService.getState()
   )
 
   // ---------- Terminals ----------
 
-  rpc.registerHandler(
+  // Every terminal call carries the calling account: a PTY is a shell on
+  // somebody's machine, so reading its buffer, typing into it and closing it
+  // all stay with the account that opened it (see TerminalService.visibleTo).
+  rpc.registerClientHandler(
     'term:create',
     (
+      client,
       machineId: unknown,
       preset: unknown,
       cols: unknown,
@@ -669,28 +1051,59 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
       customCommand?: unknown
     ) =>
       terminalService.create(
-        validateMachineId(machineId),
-        ...validateTerminalCreate(preset, cols, rows, customCommand)
+        requireMachine(client, machineId).id,
+        ...validateTerminalCreate(preset, cols, rows, customCommand),
+        ownerOf(client)
       )
   )
-  rpc.registerHandler('term:list', () => terminalService.list())
-  rpc.registerHandler('term:buffer', (id: unknown) =>
-    terminalService.getBuffer(validateTerminalId(id))
+  rpc.registerClientHandler('term:list', (client) => terminalService.list(ownerOf(client)))
+  rpc.registerClientHandler('term:buffer', (client, id: unknown) =>
+    terminalService.getBuffer(validateTerminalId(id), ownerOf(client))
   )
-  rpc.registerSend('term:write', (_client, id: unknown, data: unknown) => {
-    terminalService.write(validateTerminalId(id), validateTerminalData(data))
+  rpc.registerSend('term:write', (client, id: unknown, data: unknown) => {
+    terminalService.write(validateTerminalId(id), validateTerminalData(data), ownerOf(client))
   })
-  rpc.registerSend('term:resize', (_client, id: unknown, cols: unknown, rows: unknown) => {
+  rpc.registerSend('term:resize', (client, id: unknown, cols: unknown, rows: unknown) => {
     const size = validateTerminalSize(cols, rows)
-    terminalService.resize(validateTerminalId(id), ...size)
+    terminalService.resize(validateTerminalId(id), ...size, ownerOf(client))
   })
-  rpc.registerHandler('term:dispose', (id: unknown) =>
-    terminalService.dispose(validateTerminalId(id))
+  rpc.registerClientHandler('term:dispose', (client, id: unknown) =>
+    terminalService.dispose(validateTerminalId(id), ownerOf(client))
   )
 
   // ---------- Settings ----------
 
   rpc.registerHandler('settings:get', () => appSettings)
+  /**
+   * Change some settings without restating the rest. The merge happens here,
+   * against the document in force, rather than in the browser against whatever
+   * copy that tab loaded - which is what made one tab's save silently undo
+   * everything another tab had changed since.
+   */
+  rpc.registerClientHandler(
+    'settings:patch',
+    async (client, input: unknown) => {
+      const patch = validateSettingsPatch(input)
+      client.protectReply()
+      const before = appSettings.server
+      const merged = applySettingsPatch(appSettings, patch)
+      // The merged document is validated exactly like a whole-document write,
+      // so a patch cannot put anything in that settings:set could not.
+      commitSettings(validatedSettings(merged))
+      // Recomputing the sweeps and re-checking every session is the reason
+      // this call takes the module and account locks at all; a patch that
+      // changed neither has nothing to recompute, and holds neither.
+      if (!presentationOnly(patch)) {
+        applyPollers()
+        await evictUnauthenticated(sessions, client)
+      }
+      return { ...appSettings, restartRequired: serverSettingsChanged(before, appSettings.server) }
+    },
+    {
+      resources: SETTINGS_RESOURCES,
+      narrowResources: (args) => (presentationOnly(args[0]) ? ['settings'] : SETTINGS_RESOURCES)
+    }
+  )
   rpc.registerClientHandler(
     'settings:set',
     async (client, input: unknown) => {
@@ -698,16 +1111,14 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
       client.protectReply()
       const before = appSettings.server
       // saveSettings normalises, so the browser gets back what is on disk.
-      appSettings = saveSettings(next)
-      appHistory.configure(appSettings.history)
-      for (const machine of machinePool.values()) machine.history.configure(appSettings.history)
+      commitSettings(next)
       applyPollers()
       // The UI switches the login through auth:setEnabled, but a whole-settings
       // write can carry the flag too, and it has to have the same consequence.
       await evictUnauthenticated(sessions, client)
       return { ...appSettings, restartRequired: serverSettingsChanged(before, appSettings.server) }
     },
-    { resources: ['modules', 'settings', 'users'] }
+    { resources: SETTINGS_RESOURCES }
   )
 
   // ---------- Accounts ----------
@@ -717,9 +1128,10 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
   // system would be pretending otherwise.
 
   rpc.registerHandler('auth:users', () => users.listUsers())
-  rpc.registerHandler(
+  rpc.registerClientHandler(
     'auth:createUser',
-    async (value: unknown) => {
+    async (client, value: unknown) => {
+      requireAdmin(client, 'add an account')
       const input = validateUserPasswordInput(value)
       try {
         await users.createUser(input.username, input.password!)
@@ -733,6 +1145,7 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
   rpc.registerClientHandler(
     'auth:deleteUser',
     async (client, value: unknown) => {
+      requireAdmin(client, 'delete an account')
       client.protectReply()
       const { username } = validateUserPasswordInput(value, { password: false })
       try {
@@ -740,6 +1153,9 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
       } catch (error) {
         rethrowUserMutation(error, username)
       }
+      // Their machines outlive the account otherwise: still connected, still
+      // holding their sudo password, and now reachable by whoever is left.
+      await disconnectMachinesOf(username)
       closeUserSockets(username, 'account removed', client)
       await sessions.revokeUsername(username)
       log(`account "${username}" deleted by "${ownerOf(client)}"`)
@@ -750,8 +1166,11 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
   rpc.registerClientHandler(
     'auth:setPassword',
     async (client, value: unknown) => {
-      client.protectReply()
       const input = validateUserPasswordInput(value)
+      // Anyone may change their own password; changing somebody else's is
+      // taking over their account, so that stays with the admin.
+      if (input.username !== ownerOf(client)) requireAdmin(client, "change another account's password")
+      client.protectReply()
       try {
         await users.setPassword(input.username, input.password!)
       } catch (error) {
@@ -767,6 +1186,7 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
   rpc.registerClientHandler(
     'auth:setEnabled',
     async (client, input: unknown) => {
+      requireAdmin(client, 'switch the login on or off')
       client.protectReply()
       const enabled = validateEnabledInput(input)
       // Turning the login on without a password would lock everyone out, with
@@ -774,8 +1194,13 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
       if (enabled && !users.hasPassword(DEFAULT_USERNAME)) {
         throw new PublicError('PRECONDITION_FAILED', 'set-admin-password-first', 409)
       }
-      appSettings = saveSettings({ ...appSettings, auth: { ...appSettings.auth, enabled } })
+      commitSettings({ ...appSettings, auth: { ...appSettings.auth, enabled } })
       log(`login is now ${enabled ? 'required' : 'not required'}`)
+      // Switching the login off re-maps every socket to `bored-admin`, so a
+      // browser signed in as somebody else would silently start acting as -
+      // and saving connections into - the admin account. Make them re-boot
+      // with the identity they actually have now.
+      if (!enabled) closeNonAdminSockets('the login was switched off', client)
       await evictUnauthenticated(sessions, client)
       return appSettings
     },
@@ -815,12 +1240,10 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
     await rpc.runExclusive(['modules', 'settings', 'users'], async () => {
       // Read, then save through the same funnel as a settings write, so an
       // imported file cannot set anything a settings write could not.
-      appSettings = saveSettings(imported)
+      commitSettings(imported)
       // An imported file written before modules existed switches features off
       // with a collector flag; honour that here as a migration would.
       modulesHost.applyLegacyDisabled(store.takeLegacyDisabledModules())
-      appHistory.configure(appSettings.history)
-      for (const machine of machinePool.values()) machine.history.configure(appSettings.history)
       applyPollers()
       // An import that switched the login on has to close the sockets that
       // predate it, the same as the toggle does. This one is an HTTP request,
@@ -834,12 +1257,25 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
   // ---------- Modules ----------
 
   rpc.registerHandler('modules:list', () => modulesHost.list())
+  // Read for one module when its Details dialog opens, rather than shipped
+  // with every list to every browser - see ModuleDescriptor.
+  rpc.registerHandler('modules:docs', (id: unknown) => {
+    const moduleId = validateModuleId(id)
+    const docs = modulesHost.docs(moduleId)
+    if (!docs) throw new PublicError('NOT_FOUND', `"${moduleId}" is not installed`, 404)
+    return docs
+  })
   rpc.registerHandler('modules:enabledIds', () => modulesHost.enabledIds())
   rpc.registerHandler('modules:specs', () => modulesHost.specsPayload())
   rpc.registerHandler(
     'modules:setEnabled',
     async (id: unknown, enabled: unknown) => {
       await modulesHost.setEnabled(validateModuleId(id), validateBoolean(enabled, 'enabled'))
+      // `setEnabled` only reaches the module's own pollers. The app's
+      // top-consumers collector reads the same flag (perProcessIo follows
+      // Disk, perProcessNet follows Network), and only `applyPollers` tells
+      // it so.
+      applyPollers()
       const list = modulesHost.list()
       send('push:modules-list', list)
       return list
@@ -860,6 +1296,9 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
     'modules:reload',
     async (id: unknown) => {
       const result = await modulesHost.reload(validateModuleId(id))
+      // A reload can leave a module that failed to compile switched off, so
+      // the core sweeps have to be recomputed here too.
+      applyPollers()
       send('push:modules-list', modulesHost.list())
       return result
     },
@@ -886,11 +1325,63 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
     () => moduleInstaller.cancel(),
     { resources: ['modules'] }
   )
+  // An interrupted install/uninstall blocks every module operation until it is
+  // recovered. These two are the way out without touching data/ by hand.
+  rpc.registerHandler(
+    'modules:recover',
+    () => moduleInstaller.recover(),
+    { resources: ['modules'] }
+  )
+  rpc.registerHandler(
+    'modules:discardTransaction',
+    (transactionId: unknown) =>
+      moduleInstaller.discardTransaction(validateTransactionId(transactionId)),
+    { resources: ['modules'] }
+  )
   rpc.registerHandler('modules:catalog', () => getCatalog(appSettings.update.repo))
   rpc.registerHandler(
     'modules:catalogRefresh',
     () => getCatalog(appSettings.update.repo, true),
     { resources: ['modules'] }
+  )
+
+  // A log block with both startMethod/stopMethod routes through here instead
+  // of calling the module directly, so the host - not whichever browser
+  // happens to ask first - owns when the underlying stream actually starts
+  // and stops. See the LogHold type above.
+  rpc.registerClientHandler(
+    'module:logs:start',
+    async (client, machineId: unknown, moduleId: unknown, startMethod: unknown, stopMethod: unknown, args: unknown) => {
+      const machine = requireMachine(client, machineId)
+      const id = validateModuleId(moduleId)
+      if (typeof startMethod !== 'string' || !startMethod) throw new ValidationError('startMethod is required')
+      if (typeof stopMethod !== 'string' || !stopMethod) throw new ValidationError('stopMethod is required')
+      const callArgs = Array.isArray(args) ? args : []
+      const key = logHoldKey(machine.id, id, stopMethod, callArgs)
+      const existing = logHolds.get(key)
+      if (existing) {
+        addLogHold(client, key, existing)
+        return { ok: true }
+      }
+      const result = await modulesHost.invokeMethod(machine.id, id, startMethod, callArgs)
+      if (result && typeof result === 'object' && (result as { ok?: boolean }).ok === false) return result
+      const hold: LogHold = { machineId: machine.id, moduleId: id, stopMethod, args: callArgs, clients: new Set() }
+      logHolds.set(key, hold)
+      addLogHold(client, key, hold)
+      return result ?? { ok: true }
+    }
+  )
+
+  rpc.registerClientHandler(
+    'module:logs:stop',
+    (client, machineId: unknown, moduleId: unknown, stopMethod: unknown, args: unknown) => {
+      const machine = requireMachine(client, machineId)
+      const id = validateModuleId(moduleId)
+      if (typeof stopMethod !== 'string' || !stopMethod) throw new ValidationError('stopMethod is required')
+      const callArgs = Array.isArray(args) ? args : []
+      releaseLogHold(client, logHoldKey(machine.id, id, stopMethod, callArgs))
+      return { ok: true }
+    }
   )
 
   // A module archive arrives as an upload; the installer grades the file on disk.
@@ -949,20 +1440,21 @@ export function registerRpc(rpc: RpcRouter, api: HttpApi, sessions: SessionContr
   })
 
   // The browser cannot read process.platform of the host, but the UI needs it:
-  // "Local" only makes sense when the server itself runs on Linux.
+  // "Local" only makes sense when the server itself runs on Linux. `supervised`
+  // tells it whether app:restart will bring the server back on its own
+  // (systemd) or from a replacement process this server launches itself.
   rpc.registerHandler('app:info', () => ({
     platform: process.platform,
-    version: store.appVersion()
+    version: store.appVersion(),
+    supervised: !!process.env['INVOCATION_ID']
   }))
 
-  // Quitting is how the server restarts: systemd (or the launcher) starts it
-  // again, which is the only way a new port or host takes effect. The unit is
-  // Restart=on-failure, so this has to leave a non-zero exit code; a clean
-  // SIGTERM would otherwise be a successful stop and stay down.
+  // Quitting is how the server restarts: under systemd (Restart=on-failure)
+  // the unit starts it again; otherwise `restart` launches a replacement
+  // process itself before this one exits - see launchDetachedReplacement.
   rpc.registerHandler('app:restart', () => {
     log('restart requested from the WebUI')
-    process.exitCode = 1
-    setTimeout(() => process.kill(process.pid, 'SIGTERM'), 200)
+    restart()
   })
 }
 

@@ -6,8 +6,9 @@ Two very different questions on one page: how much the disks are doing right now
 
 | Where | What |
 |---|---|
-| Sidebar | **Disk** page — Read/Write widgets, IOPS, busiest device, total capacity; throughput and IOPS charts; a storage devices table covering every block device; a file systems table with inodes; I/O per process |
-| Overview | **File systems** widget (off by default) — a usage bar per mount |
+| Sidebar | **Devices** page — Read/Write/IOPS stats with sparklines, a throughput chart, a storage devices table covering every block device (throughput, latency, utilisation), and I/O per process with the Unattributed remainder |
+| Sidebar | **File systems** page — every mount with usage, size and inodes, on the slow interval with a refresh button |
+| Overview | **File systems** widget (off by default) — the fullest mounts at a glance |
 | History | writes the `disk` metrics stream (rates and IOPS) |
 
 This module contributes no summary widget. The **Disk I/O** card on the Overview is the app's own, fed by the machine-wide rates in the core system stream, so it keeps working when this module is disabled.
@@ -44,7 +45,7 @@ Without root, `/proc/PID/io` is only readable for the connecting user's own proc
 |---|---|
 | Update intervals → **Disk & storage** (fast) | how often throughput, IOPS and per-process I/O are read |
 | Update intervals → **Disk & storage** (slow) | how often df, inodes and lsblk are re-read; `Manual only` reads them once and then only on request |
-| Data collection → **Per-process disk I/O** | `While tab is open` (default), `Always` or `Off` |
+| Data collection → **Per-process disk I/O** | `While tab is open` (default), `Always` or `Off`. "While tab is open" means the **Devices** page specifically: the File systems page and the Overview card read only the slow storage stream, so neither starts this sweep. |
 | Overview → **File systems** | whether the Overview widget is shown |
 | Data & storage | whether the `disk` history stream is written, and for how long |
 
@@ -64,7 +65,7 @@ main/service.ts   throughput, IOPS, latency, per-process I/O
 main/storage.ts   df, inodes and lsblk on the slow interval
 main/df.ts        the df command and its parser
 main/lsblk.ts     the lsblk command, its parser and the flatten helper
-renderer/index.tsx     tab + widget + stream declarations
-renderer/DiskTab.tsx
-renderer/FilesystemsCard.tsx
+ui/pages/devices.json       Devices page
+ui/pages/filesystems.json   File systems page
+ui/widgets/filesystems.json Overview widget
 ```

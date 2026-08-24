@@ -19,6 +19,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const serverRoot = join(root, 'server')
 const clientRoot = join(root, 'src')
 const clientApiFile = join(root, 'src', 'lib', 'ws-api.ts')
+const docsFile = join(root, 'docs', 'ARCHITECTURE.md')
 
 /** Deliberate diagnostics/internal methods, not part of the renderer facade. */
 const SERVER_ONLY_RPC = new Set(['app:ping', 'modules:enabledIds'])
@@ -120,6 +121,15 @@ function collectServer(contract: Contract): void {
       if (isIdentifier(call.expression, 'sendToMachine') && second) {
         contract.serverPushes.add(second)
       }
+      // Not every push is a broadcast: some are scoped to one account or to
+      // whoever is viewing one machine, and those go out per socket. They are
+      // the same contract with the renderer, so they have to count as pushes.
+      if (isIdentifier(call.expression, 'sendToOwner') && second) {
+        contract.serverPushes.add(second)
+      }
+      if (property?.method === 'send' && isIdentifier(property.receiver, 'client') && first) {
+        contract.serverPushes.add(first)
+      }
     })
   }
 }
@@ -150,6 +160,100 @@ function collectClient(contract: Contract): void {
       }
     })
   }
+}
+
+/**
+ * The same surface, as documented in ARCHITECTURE.md.
+ *
+ * Every docs drift this project has had started the same way: a channel was
+ * added or dropped in code and the table stayed as it was, so the docs kept
+ * describing a protocol that had moved on - and the next person to read them
+ * built against a channel that answers nothing. Parsing the tables costs one
+ * regex and turns the prose into something CI can fail on.
+ *
+ * A cell may name several channels (`history:query` / `history:stats` / ...)
+ * and may carry the argument list for readability (`modules:docs(id)`); only
+ * the channel name matters here. Anything with `<` in it is the shape of a
+ * channel a module registers at runtime (`module:<id>:invoke:<method>`), which
+ * no static scan of this repo can enumerate, so those are left alone.
+ */
+interface Documented {
+  invokes: Set<string>
+  sends: Set<string>
+  pushes: Set<string>
+  routes: Set<string>
+}
+
+function codeSpans(text: string): string[] {
+  return [...text.matchAll(/`([^`]+)`/g)].map((match) => match[1])
+}
+
+/** `modules:docs(id)` and `term:create(machineId, ...)` name one channel each. */
+function channelName(span: string): string {
+  return span.replace(/\(.*$/, '').trim()
+}
+
+function isTemplate(channel: string): boolean {
+  return channel.includes('<')
+}
+
+/** The cells of a Markdown table row, or none for the `|---|` separator. */
+function tableCells(line: string): string[] {
+  if (!line.startsWith('|')) return []
+  const cells = line.split('|').slice(1, -1)
+  if (cells.every((cell) => /^\s*:?-+:?\s*$/.test(cell))) return []
+  return cells
+}
+
+function collectDocs(file: string): Documented {
+  const documented: Documented = {
+    invokes: new Set(),
+    sends: new Set(),
+    pushes: new Set(),
+    routes: new Set()
+  }
+  let section: keyof Documented | null = null
+
+  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    if (line.startsWith('**Invoke**')) {
+      section = 'invokes'
+      continue
+    }
+    if (line.startsWith('**Events**')) {
+      section = 'pushes'
+      continue
+    }
+    if (/^###\s+HTTP/.test(line)) {
+      section = 'routes'
+      continue
+    }
+    // The sends are a sentence rather than a table, and they end the invokes.
+    if (line.startsWith('**Send**')) {
+      for (const span of codeSpans(line)) documented.sends.add(channelName(span))
+      section = null
+      continue
+    }
+    if (/^##\s/.test(line)) {
+      section = null
+      continue
+    }
+    const cells = tableCells(line)
+    if (!section || cells.length === 0) continue
+
+    if (section === 'routes') {
+      const method = cells[0].trim()
+      if (!/^(GET|POST|PUT|PATCH|DELETE)$/.test(method)) continue
+      for (const path of codeSpans(cells[1] ?? '')) documented.routes.add(routeKey(method, path))
+      continue
+    }
+    // Only the first column names the channel. The second one explains it, and
+    // an explanation may well mention a channel that belongs to another table.
+    for (const span of codeSpans(cells[0])) {
+      const channel = channelName(span)
+      if (!isTemplate(channel)) documented[section].add(channel)
+    }
+  }
+  return documented
 }
 
 function sorted(values: Iterable<string>): string[] {
@@ -211,12 +315,34 @@ for (const route of difference(contract.serverRoutes, contract.clientRequests)) 
   failures.push(`server registers ${route}, but the client never requests it`)
 }
 
+const documented = collectDocs(docsFile)
+const documentable = (channels: Iterable<string>): Set<string> =>
+  new Set([...channels].filter((channel) => !isTemplate(channel)))
+
+const docChecks: Array<[string, Set<string>, Set<string>]> = [
+  ['invoke channel', documented.invokes, documentable(contract.rpcHandlers)],
+  ['send channel', documented.sends, documentable(contract.sendHandlers)],
+  ['event channel', documented.pushes, documentable(contract.serverPushes)],
+  ['HTTP route', documented.routes, documentable(contract.serverRoutes)]
+]
+for (const [label, docs, code] of docChecks) {
+  for (const channel of difference(docs, code)) {
+    failures.push(`ARCHITECTURE.md documents ${label} "${channel}", but no code registers it`)
+  }
+  for (const channel of difference(code, docs)) {
+    failures.push(`code registers ${label} "${channel}", but ARCHITECTURE.md does not document it`)
+  }
+}
+
 console.log(`Protocol source root: ${relative(process.cwd(), root) || '.'}`)
 reportSet('RPC handlers', contract.rpcHandlers)
 reportSet('RPC invokes', contract.rpcInvokes)
 reportSet('Client send channels', contract.clientSends)
 reportSet('Server push channels', contract.serverPushes)
 reportSet('HTTP routes', contract.serverRoutes)
+console.log(
+  `Documented in ARCHITECTURE.md: ${documented.invokes.size} invoke, ${documented.sends.size} send, ${documented.pushes.size} event, ${documented.routes.size} route`
+)
 
 if (failures.length > 0) {
   console.error('\nProtocol contract mismatches:')

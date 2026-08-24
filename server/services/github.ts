@@ -42,7 +42,14 @@ function githubHeaders(): Record<string, string> {
   }
 }
 
-async function githubBody(response: Response): Promise<unknown> {
+/**
+ * Read a JSON response body with a hard byte cap, streaming so an unbounded
+ * (or lying) `content-length` cannot be buffered into memory first. Exported
+ * because the module catalog fetch (services/registry.ts) needs exactly the
+ * same treatment: it is the same class of remote, attacker-influenceable
+ * document.
+ */
+export async function readCappedJsonBody(response: Response): Promise<unknown> {
   const declared = response.headers.get('content-length')
   if (declared !== null) {
     if (!/^(0|[1-9]\d*)$/.test(declared) || Number(declared) > GITHUB_API_MAX_BYTES) {
@@ -81,7 +88,7 @@ async function githubBody(response: Response): Promise<unknown> {
 async function githubFailure(response: Response, repo: string, operation: string): Promise<Error> {
   let detail = ''
   try {
-    const body = await githubBody(response)
+    const body = await readCappedJsonBody(response)
     if (
       typeof body === 'object' &&
       body !== null &&
@@ -112,7 +119,7 @@ async function githubJson<T>(repo: string, path: string, operation: string): Pro
   if (response.status === 404) return null
   if (!response.ok) throw await githubFailure(response, repo, operation)
   try {
-    return (await githubBody(response)) as T
+    return (await readCappedJsonBody(response)) as T
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
     throw new Error(`GitHub response failed while trying to ${operation} for ${repo}: ${detail}`)

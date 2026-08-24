@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, DEFAULT_USERNAME } from '@shared/types'
 import {
   loadSettings,
-  getSavedCredentials,
+  getSavedConnectionConfig,
   listConnections,
   readModuleRegistry,
   rememberConnection,
@@ -107,7 +107,8 @@ describe.sequential('security-sensitive persistence recovery', () => {
         port: 9443,
         host: '127.0.0.1',
         allowedHosts: ['manager.example.test'],
-        trustProxy: true
+        trustProxy: true,
+        reconnectOnStart: false
       },
       auth: {
         ...DEFAULT_SETTINGS.auth,
@@ -123,7 +124,8 @@ describe.sequential('security-sensitive persistence recovery', () => {
       port: 9443,
       host: '127.0.0.1',
       allowedHosts: ['manager.example.test'],
-      trustProxy: true
+      trustProxy: true,
+      reconnectOnStart: false
     })
     expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
       auth: { enabled: true },
@@ -200,6 +202,58 @@ describe.sequential('security-sensitive persistence recovery', () => {
     expect(readModuleRegistry()).toEqual({})
   })
 
+  /**
+   * The saved-connections file is JSON on disk that survives upgrades (the
+   * Electron build wrote one too) and that somebody can edit. Every function
+   * in that part of the store maps over it, so a document that is not a list
+   * of connections used to surface as "list.map is not a function" out of
+   * conn:list, conn:save and connect itself: the Connect screen blank, with
+   * nothing anywhere saying which file was wrong.
+   */
+  it('refuses a saved-connections file that is not a list of connections', () => {
+    const dir = join(temp.path, 'data', 'users', DEFAULT_USERNAME)
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'connections.json')
+    writeFileSync(file, '{"connections":[]}', 'utf8')
+
+    expect(() => listConnections(DEFAULT_USERNAME)).toThrow(/must be a JSON array/)
+
+    // An entry missing what it takes to reconnect is refused just as loudly.
+    writeFileSync(file, '[{"host":"example.test","port":22}]', 'utf8')
+    expect(() => listConnections(DEFAULT_USERNAME)).toThrow(/connection 1 has no id/)
+
+    writeFileSync(
+      file,
+      '[{"id":"tester@example.test:22","host":"example.test","username":"tester","port":"22"}]',
+      'utf8'
+    )
+    expect(() => listConnections(DEFAULT_USERNAME)).toThrow(/connection 1 has an invalid port/)
+  })
+
+  it('recovers the saved connections from the backup copy the last write left', () => {
+    rememberConnection(DEFAULT_USERNAME, {
+      host: 'example.test',
+      port: 22,
+      username: 'tester',
+      password: 'ssh-password',
+      rememberPassword: true
+    })
+    const file = join(temp.path, 'data', 'users', DEFAULT_USERNAME, 'connections.json')
+    // Parseable JSON, so only a check on its shape can catch it - what an
+    // interrupted write or a hand edit actually tends to leave behind.
+    writeFileSync(file, '{"connections":[]}', 'utf8')
+
+    const saved = listConnections(DEFAULT_USERNAME)
+
+    expect(saved.map((entry) => entry.id)).toEqual(['tester@example.test:22'])
+    // Recovered in place, so the next read does not depend on the backup.
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toHaveLength(1)
+    // And the entry still carries the credential it was saved with.
+    expect(getSavedConnectionConfig(DEFAULT_USERNAME, 'tester@example.test:22')).toMatchObject({
+      password: 'ssh-password'
+    })
+  })
+
   it('removes a remembered sudo password after the target rejects it', () => {
     const connection = {
       host: 'example.test',
@@ -211,7 +265,9 @@ describe.sequential('security-sensitive persistence recovery', () => {
     }
     rememberConnection(DEFAULT_USERNAME, connection)
     const id = 'tester@example.test:22'
-    expect(getSavedCredentials(DEFAULT_USERNAME, id)).toEqual({
+    // Read back through the only accessor there is: the one that rebuilds a
+    // connect request server-side. Nothing hands a saved secret to a browser.
+    expect(getSavedConnectionConfig(DEFAULT_USERNAME, id)).toMatchObject({
       password: 'ssh-password',
       sudoPassword: 'old-sudo-password'
     })
@@ -221,7 +277,7 @@ describe.sequential('security-sensitive persistence recovery', () => {
       sudoPassword: undefined,
       clearSudoPassword: true
     })
-    expect(getSavedCredentials(DEFAULT_USERNAME, id)).toEqual({
+    expect(getSavedConnectionConfig(DEFAULT_USERNAME, id)).toMatchObject({
       password: 'ssh-password',
       sudoPassword: undefined
     })
@@ -238,11 +294,11 @@ describe.sequential('security-sensitive persistence recovery', () => {
         (saved) => saved.id === 'tester@key-only.example:22'
       )?.hasSavedPassword
     ).toBe(true)
+    // A key-only connection has no SSH password, so there is no request to
+    // rebuild - reconnecting asks the browser for one - but the verified sudo
+    // password is still remembered, which is what hasSavedPassword reports.
     expect(
-      getSavedCredentials(DEFAULT_USERNAME, 'tester@key-only.example:22')
-    ).toEqual({
-      password: undefined,
-      sudoPassword: 'verified-sudo-password'
-    })
+      getSavedConnectionConfig(DEFAULT_USERNAME, 'tester@key-only.example:22')
+    ).toBeNull()
   })
 })

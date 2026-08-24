@@ -17,6 +17,7 @@ import {
   verifyForSession
 } from './services/users'
 import { readPrivateJson, writeAtomicPrivateJson } from './services/private-file'
+import type { SessionController } from './sessions'
 
 declare module 'express-session' {
   interface SessionData {
@@ -56,6 +57,41 @@ export function idleMs(idle: SessionIdle): number {
   if (idle.value <= 0) return 0
   const unit = idle.unit === 'minute' ? 60_000 : idle.unit === 'day' ? 86_400_000 : 3_600_000
   return idle.value * unit
+}
+
+/**
+ * How long a session's idle deadline really is, in ms; 0 when nothing expires.
+ *
+ * Deliberately not `idleMs(settings.auth.sessionIdle)`. That setting can be
+ * changed while the server runs, but neither thing that enforces it can: a
+ * session's own deadline is the `originalMaxAge` written into it at login, and
+ * a session without one falls back to the `ttl` the store was constructed with
+ * at startup (see createSessionMiddleware). Reading the current setting
+ * instead would mean rolling a deadline that is not the one about to expire.
+ */
+export function sessionDeadlineMs(
+  session: { cookie?: { originalMaxAge?: number | null } } | undefined,
+  storeIdleMs: number
+): number {
+  const own = session?.cookie?.originalMaxAge
+  return typeof own === 'number' && own > 0 ? own : Math.max(0, storeIdleMs)
+}
+
+/**
+ * How often activity on a socket may push that deadline out; 0 means "never",
+ * because nothing expires.
+ *
+ * Rolling expiry does not need every keystroke written to disk - it needs the
+ * deadline to keep moving while somebody is there. A tenth of the deadline
+ * does that with a wide margin (nine touches would have to be skipped in a row
+ * before a session could expire under an active socket), and the minute
+ * ceiling keeps a long timeout from meaning "hardly ever". The ceiling is a
+ * ceiling and never a floor: it can only make the interval shorter than a
+ * tenth, never longer, so it cannot creep up on a short deadline.
+ */
+export function touchIntervalMs(deadlineMs: number): number {
+  if (deadlineMs <= 0) return 0
+  return Math.max(1_000, Math.min(60_000, Math.floor(deadlineMs / 10)))
 }
 
 const EMPTY_ENTRY: LockEntry = { failures: 0, lockedAt: null, updatedAt: 0 }
@@ -303,6 +339,14 @@ export function usernameOf(session: { username?: string } | undefined, enabled: 
   return session?.username ?? DEFAULT_USERNAME
 }
 
+/**
+ * The session cookie's name. Shared because whether a request *carried* one is
+ * how the socket layer tells "your session expired" from "this server wants a
+ * login": once the record is gone, express-session hands the request a brand
+ * new empty session and the username is null either way.
+ */
+export const SESSION_COOKIE = 'bm.sid'
+
 export function isAuthenticatedSession(
   session:
     | { username?: string | null; authVersion?: number | null }
@@ -323,6 +367,67 @@ export function authStatus(
     authenticated,
     username: authenticated ? session!.username! : enabled ? null : DEFAULT_USERNAME,
     locked: isLocked(settings, { username: session?.username, ip })
+  }
+}
+
+/**
+ * How stale a session read may be on the socket.
+ *
+ * Short enough that a session ended somewhere else - a logout in another tab,
+ * `rm data/sessions/*.json` on the host - is noticed about as fast as anyone
+ * would expect, and long enough that a dashboard pushing an event per module
+ * per tick stops re-reading the same file. Anything revoked through the
+ * SessionController is immediate regardless of this, and a password change is
+ * caught by sessionIsCurrent rather than by the read.
+ */
+export const SESSION_READ_MAX_AGE_MS = 2_000
+
+/** What the socket layer needs to know about the client it is checking. */
+export interface AuthorizedSocket {
+  sessionId: string | null
+  username: string | null
+}
+
+/**
+ * Whether a socket may still talk, and the rolling of its idle deadline.
+ *
+ * This is the WebSocket's equivalent of requireSession() plus `rolling`, and
+ * unlike an HTTP request it runs constantly: once for every frame a browser
+ * sends and once for every batch of events the server pushes. Both halves are
+ * therefore allowed to be approximate. The read may come from the session
+ * cache, and the deadline is only rewritten every touchIntervalMs of the
+ * deadline that session actually carries - done literally, an open dashboard
+ * pays a readFile per tick and a terminal a read-plus-fsync per keystroke, to
+ * move a deadline measured in hours.
+ *
+ * What is never approximate: a session that has gone, an account whose
+ * password changed underneath it, or a socket claiming a username the stored
+ * session does not have. The first two are re-checked here on every call
+ * (sessionIsCurrent reads the accounts, which invalidate themselves when the
+ * file changes), and a mismatch revokes the session rather than only refusing.
+ */
+export function createSocketAuthorizer(
+  settings: () => AppSettings,
+  sessions: Pick<SessionController, 'getCached' | 'touchThrottled' | 'revokeSession'>,
+  storeIdleMs: number,
+  readMaxAgeMs = SESSION_READ_MAX_AGE_MS
+): (client: AuthorizedSocket, activity: boolean) => Promise<boolean> {
+  return async (client, activity) => {
+    const current = settings()
+    if (!current.auth.enabled) return true
+    const sid = client.sessionId
+    if (!sid) return false
+    const data = await sessions.getCached(sid, readMaxAgeMs)
+    if (
+      !data?.username ||
+      data.username !== client.username ||
+      !sessionIsCurrent(data.username, data.authVersion)
+    ) {
+      void sessions.revokeSession(sid).catch(() => {})
+      return false
+    }
+    if (!activity) return true
+    return sessions.touchThrottled(sid, touchIntervalMs(sessionDeadlineMs(data, storeIdleMs)))
   }
 }
 
@@ -418,7 +523,7 @@ export function registerAuthRoutes(
         next(error)
         return
       }
-      res.clearCookie('bm.sid')
+      res.clearCookie(SESSION_COOKIE)
       if (who) log(`"${who}" logged out`)
       res.json({ ok: true })
     })

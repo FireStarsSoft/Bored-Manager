@@ -208,6 +208,47 @@ describe('ConnectionManager generations and capability probes', () => {
     )
   })
 
+  /**
+   * server-core#6: `timeout` may only signal a process it is allowed to - and
+   * a wrapper running as the login user is not allowed to signal what `sudo`
+   * started as root. Wrapping the whole `sudo ...` line would leave the root
+   * command running exactly as before, so the prefix goes after sudo.
+   */
+  it('puts the target-side timeout on the root side of sudo', async () => {
+    const executor = healthy((command) => {
+      if (command === 'id -u && uname -s') return ok('1000\nLinux\n')
+      if (command === 'sudo -n true') return ok()
+      return ok()
+    })
+    // Only an SSH executor offers one; a local child is killed by its pid.
+    Object.assign(executor, { remoteTimeoutPrefix: () => 'timeout -k 2 20 ' })
+    const manager = new ConnectionManager({ createSsh: () => executor })
+    await manager.connect(config('sudo-timeout'))
+
+    await manager.execSudo('cat /proc/1/io', { timeoutMs: 20_000 })
+
+    const call = executor.execCalls.at(-1)
+    expect(call?.command).toBe(`sudo -n timeout -k 2 20 bash -c 'cat /proc/1/io'`)
+    // And the executor is told not to wrap what it is being handed.
+    expect(call?.options?.remoteTimeoutInCommand).toBe(true)
+  })
+
+  it('leaves a sudo command alone when the target cannot enforce a timeout', async () => {
+    const executor = healthy((command) => {
+      if (command === 'id -u && uname -s') return ok('1000\nLinux\n')
+      if (command === 'sudo -n true') return ok()
+      return ok()
+    })
+    const manager = new ConnectionManager({ createSsh: () => executor })
+    await manager.connect(config('sudo-plain'))
+
+    await manager.execSudo('cat /proc/1/io', { timeoutMs: 20_000 })
+
+    const call = executor.execCalls.at(-1)
+    expect(call?.command).toBe(`sudo -n bash -c 'cat /proc/1/io'`)
+    expect(call?.options?.remoteTimeoutInCommand).toBeUndefined()
+  })
+
   it('rejects a successful shell probe from a non-Linux target', async () => {
     const executor = healthy((command) =>
       command === 'id -u && uname -s' ? ok('1000\nFreeBSD\n') : ok()

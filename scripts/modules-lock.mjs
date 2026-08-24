@@ -17,18 +17,25 @@
 // The hash has to match server/services/modules-host.ts exactly: SHA-256 over
 // every file in the module folder except `.dist/` (esbuild output, rebuilt on
 // demand - see module-compiler.ts), sorted by relative path, hashing the path
-// (NUL-terminated) before its bytes. CR bytes are dropped first so a Windows
-// checkout and a Linux release hash the same.
+// (NUL-terminated) before its raw bytes.
+//
+// "Raw" is the whole point, and it is why this file must not massage the bytes
+// on the way in. The host hashes what is on disk, so if this script normalised
+// line endings, every module on a CRLF checkout would hash differently from its
+// lock entry and the host would call it 'modified' and refuse to activate it.
+// Modules are kept LF instead - see the `modules/** text eol=lf` rule in
+// .gitattributes - which is what actually keeps a checkout and a release zip in
+// step. tests/unit/server/modules-lock-parity.test.ts guards the equality.
 import { createHash } from 'crypto'
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'fs'
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'fs'
 import { dirname, join, relative, resolve, sep } from 'path'
 import { fileURLToPath } from 'url'
 
-const scriptDir = dirname(fileURLToPath(import.meta.url))
+const scriptPath = fileURLToPath(import.meta.url)
+const scriptDir = dirname(scriptPath)
 const repoRoot = resolve(scriptDir, '..')
 const modulesDir = join(repoRoot, 'modules')
 const lockFile = join(modulesDir, 'modules.lock.json')
-const check = process.argv.includes('--check')
 
 /**
  * Modules compiled into the app but not treated as built-in (disabled by
@@ -50,75 +57,95 @@ function listFiles(dir, base = dir, out = []) {
   return out
 }
 
-/** Drop CR so a Windows checkout hashes the same as Linux / a release zip. */
-function fileBytesForHash(path) {
-  const buf = readFileSync(path)
-  return buf.includes(0x0d) ? Buffer.from(buf.filter((b) => b !== 0x0d)) : buf
-}
-
-function folderHash(dir) {
+/**
+ * Exported so a test can hold it against moduleFolderHash() from
+ * server/services/modules-host.ts; the two have to agree byte for byte.
+ */
+export function folderHash(dir) {
   const hash = createHash('sha256')
   for (const rel of listFiles(dir).sort()) {
     hash.update(rel)
     hash.update('\0')
-    hash.update(fileBytesForHash(join(dir, rel)))
+    hash.update(readFileSync(join(dir, rel)))
   }
   return hash.digest('hex')
 }
 
-if (!existsSync(modulesDir)) {
-  console.error(`ERROR: ${modulesDir} does not exist.`)
-  process.exit(1)
-}
+/** Everything `node scripts/modules-lock.mjs [--check]` does. */
+function main() {
+  const check = process.argv.includes('--check')
 
-const modules = {}
-const problems = []
-for (const entry of readdirSync(modulesDir, { withFileTypes: true }).sort((a, b) =>
-  a.name.localeCompare(b.name)
-)) {
-  if (!entry.isDirectory()) continue
-  if (LOCK_EXCLUDE.has(entry.name)) continue
-  const dir = join(modulesDir, entry.name)
-  const manifestPath = join(dir, 'module.json')
-  if (!existsSync(manifestPath)) {
-    problems.push(`${entry.name}/ has no module.json`)
-    continue
-  }
-  let manifest
-  try {
-    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  } catch (err) {
-    problems.push(`${entry.name}/module.json is not valid JSON: ${err.message}`)
-    continue
-  }
-  if (manifest.id !== entry.name) {
-    problems.push(`${entry.name}/module.json declares id "${manifest.id}"`)
-    continue
-  }
-  modules[entry.name] = { version: manifest.version, hash: folderHash(dir) }
-}
-
-if (problems.length) {
-  console.error('ERROR: the modules folder is not consistent:')
-  for (const p of problems) console.error(`  - ${p}`)
-  process.exit(1)
-}
-
-const lock = { version: 1, modules }
-const json = JSON.stringify(lock, null, 2) + '\n'
-
-if (check) {
-  const current = existsSync(lockFile) ? readFileSync(lockFile, 'utf8') : ''
-  if (current !== json) {
-    console.error('ERROR: modules/modules.lock.json is out of date.')
-    console.error('       Run: node scripts/modules-lock.mjs')
+  if (!existsSync(modulesDir)) {
+    console.error(`ERROR: ${modulesDir} does not exist.`)
     process.exit(1)
   }
-  console.log(`modules.lock.json is up to date (${Object.keys(modules).length} modules).`)
-} else {
-  writeFileSync(lockFile, json, 'utf8')
-  console.log(`Wrote ${lockFile}`)
-  for (const [id, m] of Object.entries(modules)) {
-    console.log(`  ${id.padEnd(12)} ${m.version.padEnd(8)} ${m.hash.slice(0, 12)}…`)
+
+  const modules = {}
+  const problems = []
+  for (const entry of readdirSync(modulesDir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  )) {
+    if (!entry.isDirectory()) continue
+    if (LOCK_EXCLUDE.has(entry.name)) continue
+    const dir = join(modulesDir, entry.name)
+    const manifestPath = join(dir, 'module.json')
+    if (!existsSync(manifestPath)) {
+      problems.push(`${entry.name}/ has no module.json`)
+      continue
+    }
+    let manifest
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    } catch (err) {
+      problems.push(`${entry.name}/module.json is not valid JSON: ${err.message}`)
+      continue
+    }
+    if (manifest.id !== entry.name) {
+      problems.push(`${entry.name}/module.json declares id "${manifest.id}"`)
+      continue
+    }
+    modules[entry.name] = { version: manifest.version, hash: folderHash(dir) }
+  }
+
+  if (problems.length) {
+    console.error('ERROR: the modules folder is not consistent:')
+    for (const p of problems) console.error(`  - ${p}`)
+    process.exit(1)
+  }
+
+  const lock = { version: 1, modules }
+  const json = JSON.stringify(lock, null, 2) + '\n'
+
+  if (check) {
+    const current = existsSync(lockFile) ? readFileSync(lockFile, 'utf8') : ''
+    if (current !== json) {
+      console.error('ERROR: modules/modules.lock.json is out of date.')
+      console.error('       Run: node scripts/modules-lock.mjs')
+      process.exit(1)
+    }
+    console.log(`modules.lock.json is up to date (${Object.keys(modules).length} modules).`)
+  } else {
+    writeFileSync(lockFile, json, 'utf8')
+    console.log(`Wrote ${lockFile}`)
+    for (const [id, m] of Object.entries(modules)) {
+      console.log(`  ${id.padEnd(12)} ${m.version.padEnd(8)} ${m.hash.slice(0, 12)}…`)
+    }
   }
 }
+
+/**
+ * Only the command line writes or checks the lock file. A test that imports
+ * folderHash() must not rewrite modules/modules.lock.json as a side effect of
+ * the import.
+ */
+function invokedDirectly() {
+  const argv = process.argv[1]
+  if (!argv) return false
+  try {
+    return realpathSync(resolve(argv)) === realpathSync(scriptPath)
+  } catch {
+    return resolve(argv) === scriptPath
+  }
+}
+
+if (invokedDirectly()) main()

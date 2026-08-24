@@ -93,18 +93,24 @@ export function Dashboard(): React.JSX.Element {
     route: string
     moduleId: string
     pageId: string
-    spec: PageSpec
+    spec?: PageSpec
+    problem?: string
   }> => {
-    const out: Array<{ route: string; moduleId: string; pageId: string; spec: PageSpec }> = []
+    const out: Array<{
+      route: string
+      moduleId: string
+      pageId: string
+      spec?: PageSpec
+      problem?: string
+    }> = []
     for (const entry of moduleEntries) {
       for (const page of entry.pages) {
-        const spec = entry.specs[page.id]
-        if (!spec) continue
         out.push({
           route: modulePageTab(entry.id, page.id),
           moduleId: entry.id,
           pageId: page.id,
-          spec
+          spec: entry.specs[page.id],
+          problem: entry.pageProblems[page.id]
         })
       }
     }
@@ -285,12 +291,18 @@ export function Dashboard(): React.JSX.Element {
           ))}
           {modulePages.map((p) => (
             <div key={p.route} className={cn('h-full', activeTab !== p.route && 'hidden')}>
-              <ModulePage
-                moduleId={p.moduleId}
-                pageId={p.pageId}
-                spec={p.spec}
-                visible={activeTab === p.route}
-              />
+              {p.spec ? (
+                <ModulePage
+                  moduleId={p.moduleId}
+                  pageId={p.pageId}
+                  spec={p.spec}
+                  visible={activeTab === p.route}
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                  {p.problem ? `This page could not load: ${p.problem}` : 'Loading…'}
+                </div>
+              )}
             </div>
           ))}
         </main>

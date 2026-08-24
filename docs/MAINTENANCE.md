@@ -7,7 +7,7 @@ Releasing a version, the schema versions that need care, reviewing a community m
 1. **Version** — raise `version` in `package.json`. That single field drives the archive name, what the updater reports as installed, and the version comparison the updater shows.
 2. **Module versions** — for each module you changed: raise its `version` in `module.json` and add a `CHANGELOG.md` entry. A module's version is independent of the app's.
 3. **Schema versions** — if a settings field changed shape, bump `SETTINGS_VERSION` and convert it (see below). If a module entry point changed shape, bump `MODULE_API_VERSION`. If the catalog file changed shape, bump `registryVersion`.
-4. **Docs** — update `README.MD` and whichever file in `docs/` describes what changed. Add an entry to `docs/CHANGELOGS.MD`.
+4. **Docs** — update `README.MD` and whichever file in `docs/` describes what changed. Add an entry to `docs/CHANGELOGS.MD`. The channel tables in `ARCHITECTURE.md` are the one part you cannot forget: `npm test` parses them and fails if the RPC, send, push or `/api` surface in the code and the tables disagree either way.
 5. **Required files** — if you added a file the app cannot boot without, add it to **both** lists below.
 6. **Checks**:
    ```bash
@@ -21,7 +21,7 @@ Releasing a version, the schema versions that need care, reviewing a community m
    npm run modules:compile
    ```
 7. **Run it** against a real Linux target and walk the checklist below.
-8. **Commit**, tag `vX.Y.Z` (the same numbers as `package.json`), **push the tag**. GitHub Actions packages the zip and attaches it to the release.
+8. **Commit**, tag `vX.Y.Z` (the same numbers as `package.json`), **push the tag**. GitHub Actions verifies that the tag and `package.json` agree, runs `npm ci`, the checks in step 6 and `modules:verify` *before* packaging, exercises the install/update/uninstall transaction, then installs the generated ZIP on Ubuntu before attaching it to the release. A failing test, stale lock, mismatched version, broken lifecycle, or non-installable archive stops the tag from ever producing an asset.
 9. **Verify the workflow** produced `bored-manager-X.Y.Z.zip`, then **test the one-liner** on a clean machine (`curl … | bash`) and an in-app update from the previous version (settings, accounts, and any custom module must come across).
 
 ## What to test before releasing
@@ -77,20 +77,20 @@ Adding an optional member to `ModuleContext` is not a breaking change and does n
 
 Version of `registry/modules.json`. A file the app does not speak is treated as an empty catalog, not as an error.
 
-### `users.json` `version` — **1**
+### `users.json` `version` — **2**
 
-`data/users/users.json`. `read()` ignores a missing/invalid file and `write()` always emits `version: 1`. Bump only if that file's shape changes.
+`data/users/users.json`. `read()` ignores a missing/invalid file and accepts version 1 or 2; a version-1 file (no per-user `sessionVersion`) is treated as if every account's were 1, so an old file still loads. `write()` always emits `version: 2`. Bump again only if the shape changes further.
 
 The module registry file (`data/user-settings/modules.json`) is normalised field-by-field with a fallback, so a missing or unexpected value degrades instead of throwing.
 
 ## Keeping the two required-file lists in step
 
-The list of files a release cannot be missing appears twice on purpose — once where an archive is produced and once where one is accepted. Both constants are named `REQUIRED_ENTRIES`:
+The list of files a release cannot be missing appears twice on purpose — once where an archive is produced and once where one is accepted:
 
 | Place | Role |
 |---|---|
 | `REQUIRED_ENTRIES` in `scripts/package.sh` | what the packager refuses to publish without (a **superset**: every built-in `module.json`, `registry/modules.json`, `docs/MODULE-RULESET.md`, `scripts/update.sh`, …) |
-| `REQUIRED_ENTRIES` in `server/services/updater.ts` | what the in-app updater refuses to install without (the files needed to boot and rebuild) |
+| `REQUIRED_UPDATE_ENTRIES` in `server/services/update-archive.ts` | what the in-app updater refuses to install without (the files needed to boot and rebuild) |
 
 The packager's list must include everything the updater checks, or a zip built here can fail the in-app check. When you add a core file, add it to **both**.
 
@@ -100,7 +100,10 @@ Someone opens a pull request that adds one object to `registry/modules.json`. Be
 
 - [ ] `id` matches the module's `module.json`; `version` / `minAppVersion` / `download` / `sha256` / `verifiedAt` (`YYYY-MM-DD`) are filled.
 - [ ] `sha256` is of **that exact zip** (`sha256sum` / `Get-FileHash`), not of the unpacked folder.
-- [ ] `download` is a GitHub release asset, reachable without a login.
+- [ ] `download` is a GitHub release asset, reachable without a login. (This
+  holds for the shipped `hello` entry too: its zip is not produced by CI, so a
+  release that moves it needs `npm run modules:pack -- docs/examples/hello`
+  and the asset attached by hand - until then the entry is illustrative.)
 - [ ] The module installs on a current app: every installer check is `pass` or an accepted `warning` (missing docs is a warning — ask for README/CHANGELOG).
 - [ ] `main/index.ts` only talks to the target through `ctx`; no `fs` / `child_process` / other modules / npm packages.
 - [ ] Specs have no `http://` or `https://`. A URL in compiled main is a warning — read it, do not rubber-stamp.
@@ -116,7 +119,7 @@ Then merge. The app picks the new catalog up within 24 hours, or immediately aft
 |---|---|
 | `data/app.log` | App lifecycle, written synchronously so it survives a crash. Keeps the history of every run, one separator with the pid per run. The first line prints the build timestamp — compare it to be sure which bundle is running. |
 | `data/update.log` | The log of the last app update, copied in by `update.sh` |
-| `data/update-result.json` | `{ ok, version, error, finishedAt, logPath }` — consumed once on the next start |
+| `data/update-result.json` | `{ ok, version, error, finishedAt, logPath }` — read at the next start and pushed to every browser that connects until one of them acknowledges it |
 | `data/server.pid` | The running server |
 | `journalctl --user -u bored-manager -e` | When the systemd user unit is registered |
 
@@ -132,7 +135,7 @@ Startup diagnosis: the last line of `app.log` tells you how far it got. `listeni
 | `data/user-settings/modules.json` | yes |
 | `data/module-data/` | yes |
 | `data/known-hosts.json` | yes |
-| `data/sessions/` | no (new sessions after restart) |
+| `data/sessions/` | yes |
 | `data/metrics/` | no |
 | `data/*.log` | no |
 
@@ -167,7 +170,7 @@ Installing by hand is always a way out: unpack the new zip over the app folder (
 ```bash
 ./bored-manager unlock
 # same thing:
-node out/server/index.mjs unlock
+node out/server/unlock.mjs
 ```
 
 That clears `data/auth-lock.json`. Failures are counted per username and per client address; unlock wipes every counter. The server reads the file on every login attempt, so this takes effect immediately.

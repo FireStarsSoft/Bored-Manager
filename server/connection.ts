@@ -8,6 +8,8 @@ import type {
   StreamHandle
 } from './executors/types'
 import { LocalExecutor } from './executors/local'
+import { internalErrorDetail } from './errors'
+import { log } from './log'
 import { tracker } from './services/services-tracker'
 
 export type ConnectionPhase = 'idle' | 'connecting' | 'connected' | 'disconnecting'
@@ -289,7 +291,7 @@ export class ConnectionManager {
       try {
         cb()
       } catch (error) {
-        console.error('[connection] connection-lost callback failed:', error)
+        log(`[connection] connection-lost callback failed: ${internalErrorDetail(error)}`)
       }
     }
   }
@@ -357,14 +359,22 @@ export class ConnectionManager {
   execSudo(command: string, opts?: ExecOptions): Promise<ExecResult> {
     if (!this.executor) return Promise.resolve({ stdout: '', stderr: 'not connected', code: 255 })
     if (this.sudoState === 'root') return this.executor.exec(command, opts)
+    // Where the executor can have the target enforce the timeout itself, the
+    // wrapper has to go on the far side of `sudo`: running as the login user
+    // it may not signal a command running as root, so it would reach its own
+    // kill stage, take only itself down, and leave the root command running.
+    const timeout = this.executor.remoteTimeoutPrefix?.(opts?.timeoutMs) ?? ''
+    const inCommand: ExecOptions | undefined = timeout
+      ? { ...opts, remoteTimeoutInCommand: true }
+      : opts
     if (this.sudoState === 'password-verified' && this.sudoPassword) {
-      return this.executor.exec(`sudo -S -p '' bash -c ${shQuote(command)}`, {
-        ...opts,
+      return this.executor.exec(`sudo -S -p '' ${timeout}bash -c ${shQuote(command)}`, {
+        ...inCommand,
         stdin: this.sudoPassword + '\n' + (opts?.stdin ?? '')
       })
     }
     // Try passwordless sudo as a last resort.
-    return this.executor.exec(`sudo -n bash -c ${shQuote(command)}`, opts)
+    return this.executor.exec(`sudo -n ${timeout}bash -c ${shQuote(command)}`, inCommand)
   }
 
   /**
@@ -414,7 +424,7 @@ export class ConnectionManager {
     try {
       await executor.dispose()
     } catch (error) {
-      console.error('[connection] executor disposal failed:', error)
+      log(`[connection] executor disposal failed: ${internalErrorDetail(error)}`)
     }
   }
 }

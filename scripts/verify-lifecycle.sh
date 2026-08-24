@@ -84,9 +84,12 @@ Environment=PATH=%PATH%
 EOF
 printf '%s\n' '{"id":"hello"}' > "$DUMMY/modules/hello/module.json"
 printf '%s\n' 'ok' > "$DUMMY/src/index.html"
-mkdir -p "$DUMMY/shared"
+mkdir -p "$DUMMY/shared" "$DUMMY/server/services"
 cp "$ROOT/scripts/seed-settings.ts" "$DUMMY/scripts/seed-settings.ts"
 cp "$ROOT/shared/types.ts" "$ROOT/shared/app-settings.ts" "$ROOT/shared/validation.ts" "$DUMMY/shared/"
+# The seeder writes settings.json the same durable way the server does, so the
+# dummy tree needs that helper too - it imports nothing but node builtins.
+cp "$ROOT/server/services/private-file.ts" "$DUMMY/server/services/private-file.ts"
 chmod +x "$DUMMY"/*.sh "$DUMMY/bored-manager" "$DUMMY/scripts"/*.sh
 if ! grep -q 'settingsVersion.:6' "$ROOT/install.sh"; then
   :
@@ -136,6 +139,7 @@ printf '%s\n' '{"id":"custom"}' > "$DIR1/modules/custom/module.json"
 printf '%s\n' 'metric' > "$DIR1/data/metrics.log"
 mkdir -p "$DIR1/data/metrics"
 printf '%s\n' 'old' > "$DIR1/data/metrics/x.jsonl"
+printf '%s\n' 'locally-edited' > "$DIR1/modules/hello/local-edit.txt"
 
 echo "==> --repair heals the v0.3.4 installer stub"
 printf '%s\n' '{"settingsVersion":6,"server":{"port":8790,"host":"0.0.0.0"}}' \
@@ -153,6 +157,11 @@ grep -q '"port":8790\|"port": 8790' "$DIR1/data/user-settings/settings.json"
 test -f "$DIR1/data/users/users.json"
 test -f "$DIR1/data/secret.key"
 grep -q '0.3.2-test' "$DIR1/package.json"
+
+echo "==> update keeps a custom module the new version does not ship, replaces a shipped one"
+test -f "$DIR1/modules/custom/module.json"
+test -d "$DIR1/modules/hello"
+test ! -e "$DIR1/modules/hello/local-edit.txt"
 
 echo "==> --refresh drops custom modules, keeps users/settings"
 bash "$INSTALLER" --refresh --source "$ZIP" --dir "$DIR1" --no-service
@@ -204,6 +213,9 @@ grep -q '1.0.0' "$APP/package.json"
 test -f "$APP/data/update-result.json"
 grep -q '"ok": false' "$APP/data/update-result.json"
 
+mkdir -p "$APP/data/sessions"
+printf '%s\n' 'session-data' > "$APP/data/sessions/abc123.json"
+
 echo "==> update.sh success + quarantine field"
 printf '%s\n' '{"name":"bored-manager","version":"2.0.0"}' > "$STAGE/package.json"
 cat > "$STAGE/install.sh" <<'EOF'
@@ -219,6 +231,7 @@ bash "$WORK/update.sh" -AppDir "$APP" -StagingDir "$STAGE" -AppPid 0 -NewVersion
 grep -q '2.0.0' "$APP/package.json"
 test -f "$APP/out/server/index.mjs"
 test -f "$APP/data/users/users.json"
+test -f "$APP/data/sessions/abc123.json"
 grep -q '"ok": true' "$APP/data/update-result.json"
 grep -q '"quarantined"' "$APP/data/update-result.json"
 

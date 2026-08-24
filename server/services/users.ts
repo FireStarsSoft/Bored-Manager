@@ -1,6 +1,6 @@
 import { promisify } from 'util'
 import { randomBytes, scrypt, timingSafeEqual } from 'crypto'
-import { mkdirSync, rmSync } from 'fs'
+import { mkdirSync, rmSync, statSync } from 'fs'
 import { join } from 'path'
 import {
   DEFAULT_USERNAME,
@@ -111,16 +111,87 @@ function readResult() {
   return readPrivateJson(usersFile(), usersDocument, 'users database')
 }
 
+/**
+ * The parsed file, kept until it changes on disk.
+ *
+ * sessionIsCurrent() is on the hot path of the WebSocket: with a login
+ * required it runs for every frame a browser sends and every event the server
+ * pushes, and each call used to be a readFile plus a full parse and validation
+ * of the users database. The identity is the file's own stamp rather than a
+ * timer, so an edit made with a text editor on the host - which the design
+ * deliberately allows, there being no password reset flow - is still picked up
+ * on the next call.
+ */
+interface UsersCache {
+  file: string
+  /** `${inode}:${size}:${mtime in ns}` of the file the users came from. */
+  stamp: string
+  users: StoredUser[]
+}
+
+let cache: UsersCache | null = null
+
+/** Null when the file cannot be stat-ed, which means "do not use the cache". */
+function fileStamp(file: string): string | null {
+  try {
+    // Nanoseconds: two writes inside the same millisecond are ordinary in
+    // tests, and a millisecond stamp would call the second one unchanged.
+    const stat = statSync(file, { bigint: true })
+    return `${stat.ino}:${stat.size}:${stat.mtimeNs}`
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Callers mutate what they get back before writing it (setPassword bumps a
+ * session version in place), so the cache hands out copies and keeps the
+ * originals to itself.
+ *
+ * No caller depends on this today - every mutation writes, and write() drops
+ * the cache before it does - but a cache that handed out its own array would
+ * make the next one that forgets to a silent corruption rather than a bug.
+ */
+function copyOf(users: StoredUser[]): StoredUser[] {
+  return users.map((user) => ({ ...user }))
+}
+
+/** Test seam: a temp data directory can reuse an inode a previous test cached. */
+export function resetUsersCacheForTests(): void {
+  cache = null
+}
+
 function read(): StoredUser[] {
+  const file = usersFile()
+  const stamp = fileStamp(file)
+  if (stamp && cache && cache.file === file && cache.stamp === stamp) {
+    return copyOf(cache.users)
+  }
+
   const result = readResult()
   if (result.kind === 'missing') {
-    throw new Error(`Users database "${usersFile()}" is missing; initialize it before use`)
+    cache = null
+    throw new Error(`Users database "${file}" is missing; initialize it before use`)
   }
+  // An entry may only be keyed on an identity the file had both before and
+  // after its bytes were read. Stamping afterwards alone would pair the new
+  // file's identity with the old file's contents whenever a write landed
+  // mid-read - and that pairing never expires, so an account edited on the
+  // host would be ignored for as long as the process runs. Disagreeing stamps
+  // simply mean no entry: the next call re-reads, which is the cheap outcome.
+  const after = fileStamp(file)
+  cache =
+    stamp && after && stamp === after
+      ? { file, stamp, users: copyOf(result.value.users) }
+      : null
   return result.value.users
 }
 
 function write(users: StoredUser[]): void {
   mkdirSync(join(dataDir(), 'users'), { recursive: true })
+  // Dropped before the write, not after: a throw part way through must not
+  // leave a cache claiming to describe the file that is now on disk.
+  cache = null
   writeAtomicPrivateJson(usersFile(), { version: 2, users } satisfies UsersFile)
 }
 

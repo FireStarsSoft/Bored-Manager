@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { splitSections } from '@shared/shell'
 import {
   buildPoolDevRegex,
   parseDump,
@@ -129,11 +130,34 @@ describe('OpenWRT parsers', () => {
     )
     expect(command).toContain("-v R='pd:101-1100'")
     expect(command).toContain("echo '===DUMP==='")
-    expect(command).toContain("echo '===RULES_OK===1'")
-    expect(command).toContain("echo '===RULES_OK===0'")
     expect(
       buildFastSweepCommand(DEFAULT_RULES, [], false)
     ).not.toContain("echo '===DUMP==='")
+  })
+
+  it('emits the rules sentinel as a section splitSections can actually read', () => {
+    // Written as `===RULES_OK===1` it matched nothing: splitSections only
+    // accepts a line that is exactly `===NAME===` with NAME in capitals and
+    // no underscore, so the sentinel read false on every tick and the binding
+    // engine never received a model.
+    const command = buildFastSweepCommand(DEFAULT_RULES, [], false)
+    expect(command).toContain("echo '===RULESOK==='")
+    expect(command).not.toContain('RULES_OK')
+
+    const ruleLine = `${DEFAULT_RULES.rulePrefBase}: from 192.168.9.44 lookup 200`
+    const succeeded = splitSections(
+      `===RULES===\n${ruleLine}\n===RULESOK===\n1\n`
+    )
+    expect(succeeded.get('RULESOK')?.trim()).toBe('1')
+    // The sentinel is its own section, so it can no longer leak into the body
+    // the rule parser reads.
+    expect(parseIpRules(succeeded.get('RULES') ?? '')).toEqual([
+      { pref: DEFAULT_RULES.rulePrefBase, from: '192.168.9.44', table: 200 }
+    ])
+
+    const failed = splitSections('===RULES===\n===RULESOK===\n0\n')
+    expect(failed.get('RULESOK')?.trim()).toBe('0')
+    expect(parseIpRules(failed.get('RULES') ?? '')).toEqual([])
   })
 
   it('offers physical carriers but excludes bridges, VLANs and tunnels', () => {

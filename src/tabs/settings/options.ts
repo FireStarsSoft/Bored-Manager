@@ -44,10 +44,16 @@ export const INTERVAL_GROUPS: Array<{
     moduleId: 'sensors',
     fast: { key: 'sensors', desc: 'Temperatures, fans, voltages, power and current' }
   },
+  // No moduleId: this key also drives the Overview top-consumers card,
+  // which the app itself samples regardless of whether the Processes
+  // module is enabled - so unlike every other group here, it cannot be
+  // hidden along with a switched-off module.
   {
     label: 'Processes',
-    moduleId: 'processes',
-    fast: { key: 'processes', desc: 'Process table and the top consumers on the Overview cards' }
+    fast: {
+      key: 'processes',
+      desc: 'The process table (while the Processes module is on) and the top consumers on the Overview cards (always)'
+    }
   },
   {
     label: 'GPU',
@@ -97,6 +103,49 @@ export const INTERVAL_GROUPS: Array<{
     }
   }
 ]
+
+/**
+ * A module not covered by one of the curated groups above still declares a
+ * fastInterval/slowInterval key it wants control over (see shared/modules.ts
+ * ModuleManifest), and that key defaulting to normal when unseeded
+ * (modules-host's fastIntervalMs) is not the same as the Settings page
+ * offering a way to change or pause it. Synthesize one group per such
+ * module, named after the module itself since there is no hand-written
+ * description to show.
+ */
+export function extraIntervalGroups(
+  modules: ReadonlyArray<{
+    manifest: { id: string; name: string; fastInterval?: string; slowInterval?: string }
+  }>
+): typeof INTERVAL_GROUPS {
+  // Dedupe by the settings key itself, not by moduleId: a curated group can
+  // cover a module's key without naming it as its moduleId (Processes, whose
+  // fast key also drives an app-owned Overview card), and a module is free
+  // to deliberately share another module's key instead of using its own id.
+  const coveredFast = new Set(
+    INTERVAL_GROUPS.map((g) => g.fast?.key).filter((key): key is string => Boolean(key))
+  )
+  const coveredSlow = new Set(
+    INTERVAL_GROUPS.map((g) => g.slow?.key).filter((key): key is string => Boolean(key))
+  )
+  const extras: typeof INTERVAL_GROUPS = []
+  for (const { manifest } of modules) {
+    const fastKey = manifest.fastInterval && !coveredFast.has(manifest.fastInterval)
+      ? manifest.fastInterval
+      : undefined
+    const slowKey = manifest.slowInterval && !coveredSlow.has(manifest.slowInterval)
+      ? manifest.slowInterval
+      : undefined
+    if (!fastKey && !slowKey) continue
+    extras.push({
+      label: manifest.name,
+      moduleId: manifest.id,
+      fast: fastKey ? { key: fastKey, desc: `How often ${manifest.name} refreshes` } : undefined,
+      slow: slowKey ? { key: slowKey, desc: `How often ${manifest.name} sweeps in the background` } : undefined
+    })
+  }
+  return extras
+}
 
 export const RETENTION_OPTIONS = HISTORY_RETENTION_OPTIONS.map((o) => ({
   value: String(o.value),

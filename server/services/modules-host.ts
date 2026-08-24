@@ -9,6 +9,7 @@ import type {
   ModuleActivate,
   ModuleContext,
   ModuleDescriptor,
+  ModuleDocs,
   ModuleIntegrity,
   ModuleMainInstance,
   ModuleManifest,
@@ -23,10 +24,13 @@ import {
   manifestProblems,
   moduleCardId
 } from '@shared/modules'
+import { specStreamEvents } from '@shared/module-ui'
 import type { ModuleSpecsEntry, PageSpec, WidgetSpec } from '@shared/module-ui'
 import { specProblems } from '@shared/module-ui'
 import { connection } from '../connection'
 import type { ConnectionManager } from '../connection'
+import type { EventDelivery } from '../rpc'
+import { runAsModule } from './module-attribution'
 import { Poller } from './poller'
 import type { MetricsHistoryService } from './history'
 import { compileModule } from './module-compiler'
@@ -87,6 +91,61 @@ export function moduleSurfaceActive(
   )
 }
 
+/** Which stream events each of a module's pages and widgets reads, by surface id. */
+export interface SurfaceEvents {
+  pages: Map<string, Set<string>>
+  widgets: Map<string, Set<string>>
+}
+
+/**
+ * True when a surface that is open right now reads `event` - the narrower
+ * question behind `ctx.streamActive`.
+ *
+ * `moduleSurfaceActive` answers "is anybody looking at this module at all",
+ * which is the right gate for delivering its events but too coarse for
+ * deciding what to collect: the Disk module's Overview card and its File
+ * systems page both read only the slow `storage` stream, and answering "yes"
+ * for them started the per-process I/O sweep as well - a walk of `/proc` on
+ * the target every couple of seconds, for a card showing disk usage.
+ *
+ * Anything not known falls back to the coarse answer rather than to "no".
+ * A spec that failed to load, or one the host has not read yet, must not be
+ * the reason a collector stops: the cost of being wrong the other way is a
+ * page that never fills in.
+ */
+export function moduleSurfaceReads(
+  tabs: Set<string>,
+  moduleId: string,
+  manifest: ModuleManifest,
+  settings: AppSettings,
+  event: string,
+  surfaces: SurfaceEvents | null
+): boolean {
+  if (!surfaces) return moduleSurfaceActive(tabs, moduleId, manifest, settings)
+  for (const tab of tabs) {
+    if (tab === moduleId) {
+      // The bare id is the legacy "whichever page it opens on"; without
+      // knowing which, any page reading the event counts.
+      for (const events of surfaces.pages.values()) if (events.has(event)) return true
+      if (surfaces.pages.size === 0) return true
+    } else if (tab.startsWith(`${moduleId}/`)) {
+      const events = surfaces.pages.get(tab.slice(moduleId.length + 1))
+      if (!events || events.has(event)) return true
+    }
+  }
+  if (!moduleTabActive(tabs, 'overview')) return false
+  for (const widget of manifest.widgets ?? []) {
+    const enabled =
+      settings.overviewWidgets[moduleCardId(moduleId, widget.id)] ??
+      widget.defaultEnabled ??
+      false
+    if (!enabled) continue
+    const events = surfaces.widgets.get(widget.id)
+    if (!events || events.has(event)) return true
+  }
+  return false
+}
+
 // ---------- Integrity ----------
 
 /** `.dist/` is build output, not something a module ships or the lock records. */
@@ -135,6 +194,11 @@ export function moduleDir(id: string): string {
   return join(modulesDir(), id)
 }
 
+/** The bundle the host imports: build output, rebuilt from source when it moves. */
+function distPath(id: string): string {
+  return join(moduleDir(id), '.dist', 'main.mjs')
+}
+
 /** Hashes recorded when the app was packaged, for the modules it ships with. */
 interface ModulesLock {
   modules: Record<string, { version: string; hash: string }>
@@ -167,8 +231,20 @@ interface LoadedModule {
   problem?: string
 }
 
+/**
+ * A folder the installer parked mid-transaction: `<id>.candidate-<txid>` or
+ * `<id>.backup-<txid>`. It holds a real `module.json`, so discovery would
+ * otherwise adopt it as a module of its own - give it a registry entry that
+ * `init()` persists, and list it for ever after as a broken module whose id
+ * does not match its folder name. Recovery removes these itself when it can;
+ * this is what keeps one it could *not* finish from turning into a permanent
+ * phantom in Settings.
+ */
+const TRANSACTION_LEFTOVER = /\.(candidate|backup)-[0-9a-f]{32}$/
+
 /** Read and validate one folder's `module.json`; `null` when the folder has none. */
 function readManifest(folder: string): LoadedModule | null {
+  if (TRANSACTION_LEFTOVER.test(folder)) return null
   const dir = moduleDir(folder)
   const manifestPath = join(dir, MODULE_MANIFEST_FILE)
   if (!existsSync(manifestPath)) return null
@@ -305,6 +381,16 @@ interface Live {
   pollers: Set<Poller>
   /** Commands started through `ctx.stream` that are still running - each drops out when it exits. */
   streams: Set<ModuleStreamHandle>
+  /** Callbacks registered through `ctx.onConfigChange`, notified by any instance's `configSet`. */
+  configListeners: Set<(value: unknown) => void>
+  /**
+   * What `ctx.detailMode` answered, keyed by the settings key the module asked
+   * about. Recorded rather than guessed from the module's id: which key a
+   * module reads is its own business, and the answer is the only thing that
+   * says whether its collectors stop when nobody is looking - which is what
+   * decides who its snapshots are worth sending to (see `emitDelivery`).
+   */
+  detailModes: Map<string, DetailPollingMode>
   /** Flipped before `dispose()`; every `ctx` member throws once it is set. */
   revoked: boolean
 }
@@ -354,15 +440,42 @@ export class ModulesHost {
   private pendingActivations = new Map<string, Map<string, PendingActivation>>()
   /** Every machine imports the same output, so concurrent builds of one module are coalesced. */
   private compilePromises = new Map<string, Promise<void>>()
+  /** Folder hash `verify()` last computed, which is what a build is keyed on. */
+  private sourceHashes = new Map<string, string>()
+  /** What is in `.dist` per module: the folder hash it was built from, and its own digest. */
+  private built = new Map<string, { source: string; digest: string }>()
+  /**
+   * The imported bundle, keyed by the bytes it came from. Every machine shares
+   * one module object: a per-machine import made a fresh copy of the code for
+   * each connection, and ESM never releases one - reconnecting all day grew
+   * the heap by a bundle each time. Anything that has to be per-machine lives
+   * in `activate()`'s closure, which is per instance either way.
+   */
+  private loadedActivate = new Map<string, { digest: string; activate: ModuleActivate }>()
+  /** Parsed and validated ui/*.json per module, keyed on the files it was built from. */
+  private specsCache = new Map<
+    string,
+    { loaded: LoadedModule; stamp: string; entry: ModuleSpecsEntry }
+  >()
+  /**
+   * Which streams each surface of a module reads, derived from the specs
+   * `specsCache` already holds and keyed on the entry it came from, so it is
+   * rebuilt exactly when those files are re-read. Answers `ctx.streamActive`,
+   * which `applyPollers()` calls on every tab and settings change.
+   */
+  private surfaceEventsCache = new Map<string, { entry: ModuleSpecsEntry } & SurfaceEvents>()
   /** One public dispatcher fans a declared method out to its machine-local handlers. */
   private rpcHandlers = new Map<string, Map<string, RegisteredModuleHandler>>()
-  private importVersion = 0
   /** Lifecycle transitions run in request order, including reload and enable changes. */
   private lifecycleTail: Promise<void> = Promise.resolve()
 
   constructor(
     history: MetricsHistoryService,
-    private readonly send: (channel: string, payload: unknown) => void,
+    private readonly send: (
+      channel: string,
+      payload: unknown,
+      delivery?: EventDelivery
+    ) => void,
     private readonly registerHandler: (channel: string, fn: (...a: unknown[]) => unknown) => void,
     private readonly unregisterHandler: (channel: string) => void,
     private readonly logger: (message: string) => void,
@@ -371,7 +484,8 @@ export class ModulesHost {
     private readonly sendToMachine?: (
       machineId: string,
       channel: string,
-      payload: unknown
+      payload: unknown,
+      delivery?: EventDelivery
     ) => void
   ) {
     this.legacyRuntime = { id: LEGACY_MACHINE_ID, manager: connection, history }
@@ -392,7 +506,17 @@ export class ModulesHost {
       const isDefault = lock[id] != null
       const version = loaded.manifest.version ?? prev?.version ?? '0.0.0'
       const state: ModuleRuntimeState = prev
-        ? { ...prev, version, hash: carriedHash(prev, lock[id], version) }
+        ? {
+            ...prev,
+            version,
+            hash: carriedHash(prev, lock[id], version),
+            // An app update replaces shipped module folders without going
+            // through the installer, so an entry that says 'zip' (the user
+            // once installed over this id) goes stale the moment the folder
+            // on disk is the one the lock ships. The lock answering for this
+            // exact version is that proof.
+            source: lock[id]?.version === version ? 'default' : prev.source
+          }
         : {
             id,
             enabled: loaded.manifest.defaultEnabled ?? true,
@@ -443,14 +567,21 @@ export class ModulesHost {
    */
   verify(id: string): ModuleIntegrity {
     const state = this.states.get(id)
-    if (!state) return 'unknown'
+    if (!state) {
+      this.sourceHashes.delete(id)
+      return 'unknown'
+    }
     let hash: string
     try {
       hash = moduleFolderHash(moduleDir(id))
     } catch {
+      this.sourceHashes.delete(id)
       this.integrity.set(id, 'unknown')
       return 'unknown'
     }
+    // What compileModuleShared decides on: this is already the cost of one
+    // full read of the folder, so the build gets it for free.
+    this.sourceHashes.set(id, hash)
     if (!state.hash) {
       state.hash = hash
       this.persist()
@@ -482,23 +613,34 @@ export class ModulesHost {
     return [...this.compiled.keys()].filter((id) => this.isEnabled(id))
   }
 
-  /** Everything the Settings page needs, sorted by display name. */
+  /**
+   * Everything the Settings page needs, sorted by display name. This is pushed
+   * to every connected browser on every module change, so it carries no file
+   * contents - `docs()` fetches those for the one module being looked at.
+   */
   list(): ModuleDescriptor[] {
     const out: ModuleDescriptor[] = []
     for (const [id, loaded] of this.compiled) {
       const state = this.states.get(id)
       if (!state) continue
-      const dir = moduleDir(id)
       out.push({
         manifest: loaded.manifest,
         state,
         integrity: this.integrity.get(id) ?? 'unknown',
-        problem: loaded.problem,
-        readme: readTextFile(dir, 'README.md'),
-        changelog: readTextFile(dir, 'CHANGELOG.md')
+        problem: loaded.problem
       })
     }
     return out.sort((a, b) => (a.manifest.name ?? '').localeCompare(b.manifest.name ?? ''))
+  }
+
+  /** The README and CHANGELOG a module ships, read when someone opens its Details. */
+  docs(id: string): ModuleDocs | null {
+    if (!this.compiled.has(id)) return null
+    const dir = moduleDir(id)
+    return {
+      readme: readTextFile(dir, 'README.md'),
+      changelog: readTextFile(dir, 'CHANGELOG.md')
+    }
   }
 
   /** Version and source of an installed module, for the installer's checks. */
@@ -540,7 +682,13 @@ export class ModulesHost {
     }
   }
 
-  /** What every enabled module's pages and widgets render from, read fresh off disk. */
+  /**
+   * What every enabled module's pages and widgets render from. Every browser
+   * asks for this whenever the module list changes, and building it reads,
+   * parses and validates every spec file of every enabled module - so the
+   * result is kept until the files behind it move. `specStamp` is what decides
+   * that: a stat per spec, against a full read and validation pass.
+   */
   specsPayload(): ModuleSpecsEntry[] {
     const out: ModuleSpecsEntry[] = []
     // Nav and Settings need the JSON as soon as the module is enabled. Whether
@@ -548,30 +696,97 @@ export class ModulesHost {
     // sets `problem` and `isEnabled` drops it here.
     for (const [id, loaded] of this.compiled) {
       if (!this.isEnabled(id)) continue
+      const stamp = this.specStamp(id, loaded.manifest)
+      const cached = this.specsCache.get(id)
+      // `loaded` is replaced wholesale by rescan(), so comparing the object
+      // covers a manifest that changed under the same files.
+      if (cached && cached.loaded === loaded && cached.stamp === stamp) {
+        out.push(cached.entry)
+        continue
+      }
       const dir = moduleDir(id)
       const pages: Record<string, PageSpec> = {}
       const widgets: Record<string, WidgetSpec> = {}
+      const pageProblems: Record<string, string> = {}
+      const widgetProblems: Record<string, string> = {}
       for (const page of loaded.manifest.pages ?? []) {
-        const spec = this.readSpec<PageSpec>(
+        const [spec, problem] = this.readSpec<PageSpec>(
           join(dir, 'ui', 'pages', `${page.id}.json`),
           loaded.manifest,
           id,
           `page "${page.id}"`
         )
         if (spec) pages[page.id] = spec
+        else if (problem) pageProblems[page.id] = problem
       }
       for (const widget of loaded.manifest.widgets ?? []) {
-        const spec = this.readSpec<WidgetSpec>(
+        const [spec, problem] = this.readSpec<WidgetSpec>(
           join(dir, 'ui', 'widgets', `${widget.id}.json`),
           loaded.manifest,
           id,
           `widget "${widget.id}"`
         )
         if (spec) widgets[widget.id] = spec
+        else if (problem) widgetProblems[widget.id] = problem
       }
-      out.push({ id, manifest: loaded.manifest, pages, widgets })
+      const entry: ModuleSpecsEntry = {
+        id,
+        manifest: loaded.manifest,
+        pages,
+        widgets,
+        pageProblems,
+        widgetProblems
+      }
+      this.specsCache.set(id, { loaded, stamp, entry })
+      out.push(entry)
     }
     return out
+  }
+
+  /**
+   * Null until this module's specs have been read at all - every browser asks
+   * for them at boot, so it is warm in practice, and `moduleSurfaceReads`
+   * treats null as "assume every surface reads everything" until then.
+   */
+  private surfaceEventsOf(id: string): SurfaceEvents | null {
+    const entry = this.specsCache.get(id)?.entry
+    if (!entry) return null
+    const cached = this.surfaceEventsCache.get(id)
+    if (cached && cached.entry === entry) return cached
+    const built = {
+      entry,
+      pages: new Map(
+        Object.entries(entry.pages).map(([pageId, spec]) => [pageId, specStreamEvents(spec)])
+      ),
+      widgets: new Map(
+        Object.entries(entry.widgets).map(([widgetId, spec]) => [
+          widgetId,
+          specStreamEvents(spec)
+        ])
+      )
+    }
+    this.surfaceEventsCache.set(id, built)
+    return built
+  }
+
+  /** Identity of the spec files on disk: their sizes and mtimes, in manifest order. */
+  private specStamp(id: string, manifest: ModuleManifest): string {
+    const dir = moduleDir(id)
+    const parts: string[] = []
+    const stamp = (kind: string, itemId: string): void => {
+      const path = join(dir, 'ui', kind, `${itemId}.json`)
+      try {
+        const info = statSync(path)
+        parts.push(`${kind}/${itemId}:${info.mtimeMs}:${info.size}`)
+      } catch {
+        // Missing is a state of its own: readSpec reports it as a problem, and
+        // the file appearing later has to invalidate this.
+        parts.push(`${kind}/${itemId}:-`)
+      }
+    }
+    for (const page of manifest.pages ?? []) stamp('pages', page.id)
+    for (const widget of manifest.widgets ?? []) stamp('widgets', widget.id)
+    return parts.join('|')
   }
 
   private readSpec<T extends { blocks: unknown[] }>(
@@ -579,24 +794,27 @@ export class ModulesHost {
     manifest: ModuleManifest,
     moduleId: string,
     label: string
-  ): T | null {
+  ): [T | null, string | null] {
     if (!existsSync(path)) {
-      this.logger(`module ${moduleId}: ${label} has no spec file (${path})`)
-      return null
+      const reason = `${label} has no spec file (${path})`
+      this.logger(`module ${moduleId}: ${reason}`)
+      return [null, reason]
     }
     let raw: unknown
     try {
       raw = JSON.parse(readFileSync(path, 'utf8'))
     } catch (err) {
-      this.logger(`module ${moduleId}: ${label} spec is not valid JSON: ${message(err)}`)
-      return null
+      const reason = `${label} spec is not valid JSON: ${message(err)}`
+      this.logger(`module ${moduleId}: ${reason}`)
+      return [null, reason]
     }
     const problems = specProblems(raw, manifest)
     if (problems.length) {
-      this.logger(`module ${moduleId}: ${label} spec problem: ${problems.join('; ')}`)
-      return null
+      const reason = `${label} spec problem: ${problems.join('; ')}`
+      this.logger(`module ${moduleId}: ${reason}`)
+      return [null, reason]
     }
-    return raw as T
+    return [raw as T, null]
   }
 
   // ---------- Lifecycle ----------
@@ -707,13 +925,25 @@ export class ModulesHost {
         )
       }
     }
-    if (activations.length) await Promise.all(activations)
+    if (activations.length) {
+      const results = await Promise.all(activations)
+      // A cancelled/failed activation used to vanish silently here - that is
+      // exactly what hid the runtime-identity bug where no module ever went
+      // live. Real races (a newer apply superseding this one) still happen
+      // occasionally and are expected; logging them costs nothing and makes
+      // a stuck module visible instead of mysteriously empty.
+      for (const result of results) {
+        if (result && typeof result === 'object' && (result as { ok?: boolean }).ok === false) {
+          this.logger(`module activation did not complete: ${(result as { error: string }).error}`)
+        }
+      }
+    }
     if (this.suspended || epoch !== this.lifecycleEpoch) return
     this.deactivateStale(this.currentMachineRuntimes())
     for (const [id, instances] of this.live) {
       for (const [machineId, live] of instances) {
         try {
-          live.instance.applyPollers?.()
+          runAsModule(`${id} on ${machineId}`, () => live.instance.applyPollers?.())
         } catch (err) {
           this.logger(`module ${id} on ${machineId}: applyPollers failed: ${String(err)}`)
         }
@@ -732,9 +962,32 @@ export class ModulesHost {
     return this.apply()
   }
 
+  /**
+   * Refuse to run a module until someone has looked at it. The installer calls
+   * this for a module whose interrupted transaction could not be recovered:
+   * its folder, config and registry entry may each be from a different half of
+   * the operation, and starting code in that state is worse than showing the
+   * reason and waiting. `problem` is what `isEnabled()` already reads, so this
+   * keeps the module listed and switched off rather than hiding it.
+   *
+   * Only a module that is actually on disk can be marked - there is nothing to
+   * stop otherwise, and inventing an entry would put a phantom module in the
+   * registry that `init()` then persists.
+   */
+  markUnusable(id: string, problem: string): void {
+    const loaded = this.compiled.get(id)
+    if (!loaded) return
+    loaded.problem = problem
+    this.logger(`module ${id}: ${problem}`)
+  }
+
   /** Re-read one module's manifest from disk after its folder changed underneath the host (install/upgrade). */
   rescan(id: string): void {
     this.bumpGeneration(id)
+    // Whatever was built or imported for this id was built from the folder
+    // that just went away.
+    this.built.delete(id)
+    this.sourceHashes.delete(id)
     try {
       const loaded = readManifest(id)
       if (loaded) this.compiled.set(id, loaded)
@@ -767,17 +1020,33 @@ export class ModulesHost {
       this.states.delete(id)
       this.integrity.delete(id)
       this.compiled.delete(id)
+      this.built.delete(id)
+      this.sourceHashes.delete(id)
+      this.loadedActivate.delete(id)
+      this.specsCache.delete(id)
       this.persist()
     })
   }
 
-  /** Record a freshly installed or updated module so it is recognised as one from now on. */
+  /**
+   * Record a freshly installed or updated module so it is recognised as one
+   * from now on.
+   *
+   * An update keeps whatever the user had chosen. A first install follows the
+   * manifest's `defaultEnabled`, which is what the flag is documented to mean
+   * and what boot discovery already does - a module that ships off (Container,
+   * Services, BMC, OpenWRT, and any third-party zip that says so) used to come
+   * up running the moment it was installed through Settings. The installer
+   * rescans the folder immediately before calling this, so `compiled` holds
+   * the manifest that was just written; a manifest that could not be read
+   * leaves a stub behind and falls back to enabled, as it did before.
+   */
   record(id: string, version: string, hash: string, source: ModuleSource): void {
     const prev = this.states.get(id)
     const now = Date.now()
     this.states.set(id, {
       id,
-      enabled: prev?.enabled ?? true,
+      enabled: prev?.enabled ?? this.compiled.get(id)?.manifest.defaultEnabled ?? true,
       version,
       hash,
       source,
@@ -797,6 +1066,10 @@ export class ModulesHost {
    */
   async reload(id: string): Promise<{ ok: true } | { ok: false; error: string }> {
     const generation = this.bumpGeneration(id)
+    // Reload means "the files on disk changed": build again even if the hash
+    // says otherwise. The import is still keyed on the bundle's bytes, so an
+    // identical rebuild costs nothing beyond the build itself.
+    this.built.delete(id)
     this.deactivate(id)
     return this.enqueueLifecycle(() => this.reloadNow(id, generation))
   }
@@ -942,6 +1215,8 @@ export class ModulesHost {
       handlers: new Set(),
       pollers: new Set(),
       streams: new Set(),
+      configListeners: new Set(),
+      detailModes: new Map(),
       revoked: false
     }
     try {
@@ -959,8 +1234,10 @@ export class ModulesHost {
           `module integrity is ${integrity}; refuse to activate (set BM_DEV=1 to override)`
         )
       }
-      // Always compile from source so a planted `.dist/main.mjs` cannot skip
-      // the import sandbox. All machine activations share this build.
+      // What is imported has to be a build of the source that was just
+      // hashed, so a planted `.dist/main.mjs` cannot skip the import sandbox -
+      // see compileModuleShared, which rebuilds unless both still match. All
+      // machine activations share that build.
       if (!compiled) await this.compileModuleShared(id)
       if (
         !this.activationCurrent(
@@ -978,13 +1255,7 @@ export class ModulesHost {
       if (this.verify(id) !== 'ok' && process.env.BM_DEV !== '1') {
         throw new Error('module files changed while activation was compiling')
       }
-      const dist = join(moduleDir(id), '.dist', 'main.mjs')
-      const version = `${Date.now()}-${++this.importVersion}`
-      const mod = (await import(
-        `${pathToFileURL(dist).href}?v=${version}&m=${encodeURIComponent(machineId)}`
-      )) as {
-        default?: ModuleActivate
-      }
+      const activate = await this.importActivate(id)
       if (
         !this.activationCurrent(
           id,
@@ -998,10 +1269,10 @@ export class ModulesHost {
       ) {
         return { ok: false, error: 'module activation was cancelled' }
       }
-      if (typeof mod.default !== 'function') throw new Error('main entry has no default export function')
-      const instance = mod.default(
-        this.contextFor(id, loaded.manifest, runtime, machineId, live)
-      )
+      const ctx = this.contextFor(id, loaded.manifest, runtime, machineId, live)
+      // Attributed so a promise activate() starts and forgets is charged to
+      // this module when it surfaces in the unhandledRejection log.
+      const instance = runAsModule(`${id} on ${machineId}`, () => activate(ctx))
       live.instance = this.validatedInstance(instance)
       if (
         !this.activationCurrent(
@@ -1029,7 +1300,7 @@ export class ModulesHost {
       instances.set(machineId, live)
       loaded.problem = undefined
       try {
-        live.instance.applyPollers?.()
+        runAsModule(`${id} on ${machineId}`, () => live.instance.applyPollers?.())
       } catch (err) {
         this.logger(`module ${id} on ${machineId}: applyPollers failed: ${String(err)}`)
       }
@@ -1069,15 +1340,71 @@ export class ModulesHost {
     )
   }
 
+  /** SHA-256 of the compiled bundle on disk, or null when there is none to read. */
+  private distDigest(id: string): string | null {
+    try {
+      return createHash('sha256').update(readFileSync(distPath(id))).digest('hex')
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Build `.dist/main.mjs` unless it is already the build of these exact
+   * files. Every activation used to run esbuild again - once per module per
+   * connect - to produce the same bytes.
+   *
+   * Two things have to match to skip it: the folder hash `verify()` just
+   * computed, so edited source still rebuilds, and the digest of the bundle
+   * itself. That second one is what keeps the rule this always enforced by
+   * rebuilding: `.dist` is build output, deliberately outside the integrity
+   * hash, so a bundle replaced behind the app's back would otherwise be
+   * imported unchecked. `reload()` drops the record to force a build either
+   * way.
+   */
   private compileModuleShared(id: string): Promise<void> {
     const existing = this.compilePromises.get(id)
     if (existing) return existing
+    const source = this.sourceHashes.get(id)
+    const built = this.built.get(id)
+    if (source && built?.source === source && this.distDigest(id) === built.digest) {
+      return Promise.resolve()
+    }
     let pending!: Promise<void>
-    pending = compileModule(id).finally(() => {
-      if (this.compilePromises.get(id) === pending) this.compilePromises.delete(id)
-    })
+    pending = compileModule(id)
+      .then(() => {
+        const digest = this.distDigest(id)
+        if (source && digest) this.built.set(id, { source, digest })
+        else this.built.delete(id)
+      })
+      .finally(() => {
+        if (this.compilePromises.get(id) === pending) this.compilePromises.delete(id)
+      })
     this.compilePromises.set(id, pending)
     return pending
+  }
+
+  /**
+   * The module's `activate` from `.dist/main.mjs`, imported once per distinct
+   * bundle. The query string is the digest itself rather than a counter, so
+   * even a rebuild that lands on the same bytes - or a rollback to a version
+   * imported earlier - reuses the module object Node already holds instead of
+   * adding another one that nothing can free.
+   */
+  private async importActivate(id: string): Promise<ModuleActivate> {
+    const dist = distPath(id)
+    const digest = this.distDigest(id)
+    if (!digest) throw new Error(`the compiled module is missing (${dist})`)
+    const cached = this.loadedActivate.get(id)
+    if (cached?.digest === digest) return cached.activate
+    const mod = (await import(`${pathToFileURL(dist).href}?v=${digest}`)) as {
+      default?: ModuleActivate
+    }
+    if (typeof mod.default !== 'function') {
+      throw new Error('main entry has no default export function')
+    }
+    this.loadedActivate.set(id, { digest, activate: mod.default })
+    return mod.default
   }
 
   private validatedInstance(value: unknown): ModuleMainInstance {
@@ -1104,7 +1431,7 @@ export class ModulesHost {
 
   private disposeCandidate(id: string, live: Live): void {
     try {
-      live.instance.dispose()
+      runAsModule(`${id} on ${live.machineId}`, () => live.instance.dispose())
     } catch (error) {
       this.logger(
         `module ${id} on ${live.machineId}: dispose after cancelled activation failed: ${message(error)}`
@@ -1135,7 +1462,7 @@ export class ModulesHost {
     instances.delete(machineId)
     if (instances.size === 0) this.live.delete(id)
     try {
-      live.instance.dispose()
+      runAsModule(`${id} on ${machineId}`, () => live.instance.dispose())
     } catch (err) {
       this.logger(`module ${id} on ${machineId}: dispose failed: ${String(err)}`)
     }
@@ -1165,6 +1492,7 @@ export class ModulesHost {
       }
     }
     live.handlers.clear()
+    live.configListeners.clear()
     // Only the ones still ticking are worth a line: the set holds every poller
     // the module ever created, and a module that stopped its own has done
     // exactly what it was asked to.
@@ -1225,9 +1553,137 @@ export class ModulesHost {
       const live = instances.get(selectedMachineId)
       if (!live) continue
       try {
-        out[id] = live.instance.snapshots?.() ?? {}
+        out[id] = runAsModule(`${id} on ${selectedMachineId}`, () => live.instance.snapshots?.() ?? {})
       } catch {
         out[id] = {}
+      }
+    }
+    return out
+  }
+
+  /**
+   * How one `ctx.emit` should be delivered.
+   *
+   * A stream the manifest declares `latest` is replaceable: the renderer keeps
+   * exactly one value for it (module-bus `pushLatest`), so a frame sitting in
+   * the queue behind a newer one is data nothing will ever read. Coalescing
+   * them also puts these channels behind the high-water wait, which is what
+   * stops a snapshot the size of an `ss` dump from filling a slow browser's
+   * queue until the router closes it as 4410 "client too slow". A `series`
+   * sample and an undeclared event (what a `log` block tails) are each a
+   * distinct piece of data and stay non-replaceable.
+   *
+   * "Replaceable" is also what makes a frame eligible for the router's
+   * overflow trim, so a queue far enough over its limit can drop one of these
+   * rather than close the socket - the same bargain `packages:state` and
+   * `push:update` have always been on. The trim never takes the newest frame
+   * on a channel, and any later emit re-sends the whole snapshot, so what it
+   * costs is a panel reading one state behind until the next one; what it buys
+   * is that the socket is not closed, which used to lose everything.
+   *
+   * The audience narrows to sockets showing this module, and then only for
+   * that same `latest` snapshot, and then only while the module stops
+   * collecting when nobody is looking. Everything that rules out is what
+   * makes the narrowing lossless:
+   *
+   * - A `series` sample is the browser's own ring, and the ring is only ever
+   *   filled by frames that reached that browser: nothing re-sends it on a
+   *   tab change (the renderer's seed runs on connect and on a machine
+   *   switch, not here), so withholding it is the one copy that browser was
+   *   going to get. It also weighs tens of bytes against a snapshot's half
+   *   megabyte, so there is nothing to save by withholding it.
+   * - An undeclared event carries deltas - log lines - that nothing re-sends
+   *   either. A `log` block only exists on a page of this module anyway.
+   * - A module that collects regardless ('always', or one that never asks)
+   *   keeps pushing to every socket on the machine, so its ring is warm the
+   *   moment one of its pages is opened.
+   * - What a tab-gated module emits from work that is *not* its collector - a
+   *   container job finishing while its page is closed - is caught up from
+   *   `snapshots()` when a surface is opened (see `catchUpEvents`).
+   */
+  private emitDelivery(
+    id: string,
+    manifest: ModuleManifest,
+    event: string,
+    live: Live
+  ): EventDelivery {
+    const declared = (manifest.streams ?? []).find((stream) => stream.event === event)
+    const replaceable = declared?.kind === 'latest'
+    const settings = this.settings
+    // `replaceable` doubles as "this is a latest snapshot", which is the only
+    // kind of event the audience is narrowed for.
+    if (!replaceable || !settings || !this.tabGated(live)) return { replaceable }
+    return {
+      replaceable,
+      to: (client) =>
+        // No tab reported reads as "not looking", which is what it means: a
+        // browser hidden for half a minute says so explicitly (see
+        // visibility.ts), and it is the same reading `activeTabsByMachine`
+        // already gives a null tab when deciding whether a collector runs at
+        // all. Those sockets are the ones this is most worth doing for - a
+        // dashboard left open behind another window, kept fed only because
+        // somebody else has the page in front of them - and coming back
+        // reports a tab, which catches it up.
+        client.activeTab !== null &&
+        moduleSurfaceActive(new Set([client.activeTab]), id, manifest, settings)
+    }
+  }
+
+  /** True when every detail-polling gate this module reads says "only while a surface of it is open". */
+  private tabGated(live: Live): boolean {
+    if (live.detailModes.size === 0) return false
+    for (const mode of live.detailModes.values()) if (mode !== 'tab') return false
+    return true
+  }
+
+  /**
+   * The snapshots one client is owed because it has just opened a surface of a
+   * module whose events it was not being sent (see `emitDelivery`) - the
+   * per-tab counterpart of the seed a freshly connected browser gets through
+   * `metrics:history`.
+   *
+   * `latest` streams and nothing else, because they are the only kind that
+   * was withheld (see `emitDelivery`) - and a current value is exactly what
+   * `snapshots()` holds. A `series` ring could not be replayed on these
+   * channels anyway: the live event carries one sample per frame, and the
+   * renderer's stream subscriber drops the array `snapshots()` returns.
+   */
+  catchUpEvents(
+    machineId: string,
+    activeTab: string | null,
+    previousTab: string | null
+  ): Array<{ channel: string; payload: unknown }> {
+    const settings = this.settings
+    if (!settings || activeTab === null) return []
+    const opened = new Set([activeTab])
+    const before = previousTab === null ? new Set<string>() : new Set([previousTab])
+    const out: Array<{ channel: string; payload: unknown }> = []
+    for (const [id, instances] of this.live) {
+      const live = instances.get(machineId)
+      if (!live || live.revoked || !this.tabGated(live)) continue
+      const manifest = this.compiled.get(id)?.manifest
+      if (!manifest) continue
+      if (!moduleSurfaceActive(opened, id, manifest, settings)) continue
+      // Already showing it before this change: it has been receiving all along.
+      if (moduleSurfaceActive(before, id, manifest, settings)) continue
+      let snapshots: Record<string, unknown>
+      try {
+        snapshots = runAsModule(`${id} on ${machineId}`, () => live.instance.snapshots?.() ?? {})
+      } catch (err) {
+        this.logger(`module ${id} on ${machineId}: snapshots failed: ${message(err)}`)
+        continue
+      }
+      for (const stream of manifest.streams ?? []) {
+        if (stream.kind !== 'latest') continue
+        const value = snapshots[stream.event]
+        // Null is "nothing collected yet", not a reading - the same rule the
+        // renderer's own seed applies (seedModuleSnapshots). Sending it would
+        // blank a block that still holds the last thing this browser heard.
+        if (value == null) continue
+        out.push({
+          channel: `module:${id}:event:${stream.event}`,
+          payload: { machineId, data: value }
+        })
       }
     }
     return out
@@ -1266,7 +1722,7 @@ export class ModulesHost {
     const owner = owners[0]
     if (!owner) return
     try {
-      await owner.live.instance.refreshSlow?.(target)
+      await runAsModule(`${owner.id} on ${machineId}`, () => owner.live.instance.refreshSlow?.(target))
     } catch (err) {
       this.logger(
         `module ${owner.id} on ${machineId}: refreshSlow(${target}) failed: ${String(err)}`
@@ -1285,6 +1741,22 @@ export class ModulesHost {
    * `live.revoked` closes the whole surface at once when the module stops.
    * Without it a module could keep a reference to `ctx` and go on running
    * commands or rewriting the config file that uninstalling just deleted.
+   *
+   * Revocation is not uniform, because "stop touching the machine" and "crash
+   * the process" are different requirements:
+   *
+   * - Anything that acts on the target (`exec`, `stream`, `handle`,
+   *   `createPoller`) still **throws**. A module has to be able to tell that
+   *   its command did not run; a silent success would be read as "the machine
+   *   answered nothing".
+   * - Bookkeeping that cannot matter to a module that is already gone
+   *   (`emit`, `addHistory`, `log`) and the two stores (`configGet/Set`,
+   *   `hostDataGet/Set`) are **no-ops returning null**, warned once. Their
+   *   purpose under revocation is "do not write", which a no-op satisfies
+   *   exactly - and it satisfies it better than a throw, since a write that
+   *   throws from a detached promise used to take the whole server down
+   *   (server/index.ts's unhandledRejection handler). It also matches what
+   *   the two stores already promise while disconnected: null / does nothing.
    */
   private contextFor(
     id: string,
@@ -1299,22 +1771,46 @@ export class ModulesHost {
     const active = (): void => {
       if (live.revoked) throw new Error(`module "${id}" is no longer running`)
     }
+    /**
+     * The same refusal as `active()`, but as a rejected promise. The members
+     * that talk to the machine all return promises, and a module writing
+     * `ctx.exec(...).catch(...)` cannot catch a synchronous throw - it would
+     * escape into a timer callback and become an uncaught exception instead.
+     */
+    const refuse = <T>(): Promise<T> =>
+      Promise.reject(new Error(`module "${id}" is no longer running`))
+    let warnedAfterStop = false
+    /**
+     * True when the call arrived after the module stopped. Logs the first one
+     * so a module leaking work past `dispose()` is visible without a line per
+     * tick for the rest of the process's life.
+     */
+    const afterStop = (member: string): boolean => {
+      if (!live.revoked) return false
+      if (!warnedAfterStop) {
+        warnedAfterStop = true
+        host.logger(
+          `module ${id} on ${machineId}: ctx.${member}() was called after the module stopped - ignoring it (and anything else it does from here)`
+        )
+      }
+      return true
+    }
     return {
       id,
       exec: (command, opts) => {
-        active()
+        if (live.revoked) return refuse()
         return runtime.manager.exec(command, opts)
       },
       execSudo: (command, opts) => {
-        active()
+        if (live.revoked) return refuse()
         return runtime.manager.execSudo(command, opts)
       },
       stream: (command) => {
-        active()
+        if (live.revoked) return refuse()
         return host.trackStream(live, runtime.manager.stream(command, id))
       },
       streamSudo: (command) => {
-        active()
+        if (live.revoked) return refuse()
         return host.trackStream(live, runtime.manager.streamSudo(command, id))
       },
       get connected() {
@@ -1339,8 +1835,12 @@ export class ModulesHost {
       },
       fastIntervalMs: (key) => {
         active()
+        // A module-declared key with no default in settings.refresh is not
+        // the same thing as the user pausing it - it just means this app
+        // build never seeded one, so it polls at the normal speed until the
+        // user picks something in the Intervals card.
         const speed = host.requireSettings().refresh[key] as RefreshSpeed | undefined
-        return speed ? REFRESH_INTERVAL_MS[speed] : 0
+        return REFRESH_INTERVAL_MS[speed ?? 'normal']
       },
       slowIntervalSec: (key) => {
         active()
@@ -1352,7 +1852,13 @@ export class ModulesHost {
         const mode = host.requireSettings().detailPolling[
           key as keyof AppSettings['detailPolling']
         ] as DetailPollingMode | undefined
-        return mode ?? 'always'
+        const answer = mode ?? 'always'
+        // Remembered, because asking is how a module tells the host that this
+        // gate governs its collectors - see `emitDelivery`. `applyPollers()`
+        // asks again whenever settings or open tabs change, so the record
+        // follows the setting rather than freezing at activation.
+        live.detailModes.set(key, answer)
+        return answer
       },
       get tabActive() {
         const tabs = host.activeTabsByMachine.get(machineId)
@@ -1362,16 +1868,35 @@ export class ModulesHost {
           moduleSurfaceActive(tabs, id, manifest, host.requireSettings())
         )
       },
+      streamActive: (event) => {
+        const tabs = host.activeTabsByMachine.get(machineId)
+        return (
+          !live.revoked &&
+          tabs != null &&
+          moduleSurfaceReads(
+            tabs,
+            id,
+            manifest,
+            host.requireSettings(),
+            event,
+            host.surfaceEventsOf(id)
+          )
+        )
+      },
+      get isPrimaryInstance() {
+        return !live.revoked && host.primaryInstanceMachineId(id) === machineId
+      },
       // An event name is not checked against `manifest.streams`: a `log` block
       // deliberately tails an event that is not a declared stream. The channel
       // carries the module id either way, so an undeclared event can only
       // reach this module's own blocks.
       emit: (event, payload) => {
-        active()
+        if (afterStop('emit')) return
         const channel = `module:${id}:event:${event}`
         const message = { machineId, data: payload }
-        if (host.sendToMachine) host.sendToMachine(machineId, channel, message)
-        else host.send(channel, message)
+        const delivery = host.emitDelivery(id, manifest, event, live)
+        if (host.sendToMachine) host.sendToMachine(machineId, channel, message, delivery)
+        else host.send(channel, message, delivery)
       },
       handle: (method, fn) => {
         active()
@@ -1390,37 +1915,100 @@ export class ModulesHost {
         })
       },
       addHistory: (point, stream) => {
-        active()
+        if (afterStop('addHistory')) return
         const name = stream ?? id
         const problem = historyStreamProblem(id, name)
         if (problem) throw new Error(problem)
         runtime.history.add(name, point)
       },
       configGet: () => {
-        active()
+        if (afterStop('configGet')) return null
         return readModuleConfig(id)
       },
+      // Silently doing nothing is the point: uninstall deletes this file right
+      // after stopping the module, and a late write would put it back.
       configSet: (value) => {
-        active()
+        if (afterStop('configSet')) return
         writeModuleConfig(id, value)
+        host.notifyConfigChange(id, value)
+      },
+      onConfigChange: (cb) => {
+        if (live.revoked) return () => {}
+        live.configListeners.add(cb)
+        return () => live.configListeners.delete(cb)
       },
       get hostKey() {
         return live.revoked ? null : machineId
       },
       hostDataGet: () => {
-        active()
+        if (afterStop('hostDataGet')) return null
         return readModuleData(id, machineId)
       },
       hostDataSet: (value) => {
-        active()
+        if (afterStop('hostDataSet')) return
         writeModuleData(id, machineId, value)
       },
       isModuleEnabled: (other) => !live.revoked && host.isEnabled(other),
       log: (message) => {
-        active()
+        if (afterStop('log')) return
         host.logger(`module ${id} on ${machineId}: ${message}`)
       }
     }
+  }
+
+  /** Tell every live instance of a module - including the one that just wrote it - what its config is now. */
+  private notifyConfigChange(id: string, value: unknown): void {
+    const instances = this.live.get(id)
+    if (!instances) return
+    for (const live of instances.values()) {
+      for (const cb of live.configListeners) {
+        try {
+          runAsModule(`${id} on ${live.machineId}`, () => cb(value))
+        } catch (err) {
+          this.logger(`module ${id} on ${live.machineId}: onConfigChange listener failed: ${String(err)}`)
+        }
+      }
+    }
+  }
+
+  /**
+   * Which connected machine's instance of a module should run work that is
+   * not really "per machine" (see `ModuleContext.isPrimaryInstance`).
+   * Prefers whichever instance's tab is open; falls back to the machine that
+   * activated first (`this.live`'s Map preserves insertion order) so there
+   * is still exactly one primary when nobody has the page open.
+   */
+  private primaryInstanceMachineId(id: string): string | null {
+    const instances = this.live.get(id)
+    if (!instances) return null
+    const manifest = this.compiled.get(id)?.manifest
+    if (manifest) {
+      const settings = this.requireSettings()
+      for (const [machineId, live] of instances) {
+        if (live.revoked) continue
+        const tabs = this.activeTabsByMachine.get(machineId)
+        if (tabs != null && moduleSurfaceActive(tabs, id, manifest, settings)) return machineId
+      }
+    }
+    for (const [machineId, live] of instances) {
+      if (!live.revoked) return machineId
+    }
+    return null
+  }
+
+  /**
+   * Call one of a module's own declared methods directly, the same dispatch
+   * `module:<id>:invoke:<method>` RPC calls use - for host code that needs to
+   * invoke a module method on a client's behalf outside that generic channel
+   * (log-stream ownership: see `module:logs:start`/`module:logs:stop` in
+   * ipc.ts).
+   */
+  invokeMethod(machineId: string, moduleId: string, method: string, args: unknown[]): unknown {
+    const registered = this.rpcHandlers.get(`module:${moduleId}:invoke:${method}`)?.get(machineId)
+    if (!registered) {
+      throw new Error(`module "${moduleId}" has no live "${method}" handler on machine "${machineId}"`)
+    }
+    return registered.fn(...args)
   }
 
   private registerModuleHandler(

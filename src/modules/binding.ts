@@ -8,6 +8,8 @@
 import * as React from 'react'
 import type { ActionSpec, DataSource } from '@shared/module-ui'
 import { REFRESH_INTERVAL_MS, SYSTEM_HISTORY_STREAM, type HistoryPoint } from '@shared/types'
+import { pruneByAge } from '@/lib/utils'
+import { isTransportNoise } from '@/lib/ws-client'
 import { useApp } from '@/state/store'
 import { useModuleLatest, useModuleSeries } from '@/lib/module-bus'
 import { useWindowedSeries } from '@/lib/history'
@@ -32,6 +34,9 @@ type CoreSource = Extract<DataSource, { kind: 'core' }>
 export interface ResolvedBlockData {
   value: unknown
   refetch: () => void
+  /** The invoke source's latest failure message, or undefined once it last
+   * succeeded. Absent (not just undefined) for every other source kind. */
+  error?: string
 }
 
 interface BlockDataProps {
@@ -91,13 +96,28 @@ export function resolveActionArgs(action: ActionSpec, scope: unknown, extra: unk
   return [...fromRow, ...substituteScopeArgs(action.args, scope), ...extra]
 }
 
-function useStreamValue(moduleId: string, source: StreamSource, scope: unknown): unknown {
+function useStreamValue(
+  moduleId: string,
+  source: StreamSource,
+  scope: unknown,
+  windowSec: number,
+  visible: boolean
+): unknown {
   const event = source.event
   const manifest = useModuleManifest(moduleId)
   const streamKind = manifest?.streams?.find((s) => s.event === event)?.kind
-  const latest = useModuleLatest(moduleId, event)
-  const series = useModuleSeries(moduleId, event)
-  const raw = streamKind === 'series' ? series : latest
+  // A page that is mounted but hidden (see Dashboard's `hidden` toggle) has no
+  // reason to re-render on every push its module makes while nobody is
+  // looking at it - freeze both selectors until it is visible again.
+  const latest = useModuleLatest(moduleId, event, !visible)
+  const series = useModuleSeries(moduleId, event, !visible)
+  // pruneByAge cuts relative to the ring's own newest sample by default (see
+  // its doc comment) - exactly what a live series wants here too.
+  const windowed = React.useMemo(
+    () => (streamKind === 'series' ? pruneByAge(series, windowSec * 1000) : series),
+    [series, windowSec, streamKind]
+  )
+  const raw = streamKind === 'series' ? windowed : latest
   return applyPath(raw, source.path, scope)
 }
 
@@ -107,7 +127,7 @@ function useInvokeValue(
   source: InvokeSource,
   visible: boolean,
   scope: unknown
-): [unknown, () => void] {
+): [unknown, () => void, string | undefined] {
   const method = source.method
   const intervalKey = source.intervalKey
   const machineId = useApp((state) => state.activeMachineId)
@@ -123,16 +143,30 @@ function useInvokeValue(
   const speed = useAppSettings()?.refresh[intervalKey ?? '']
   const documentVisible = useDocumentVisible()
   const [value, setValue] = React.useState<unknown>(undefined)
+  const [error, setError] = React.useState<string | undefined>(undefined)
   const [reloadTick, setReloadTick] = React.useState(0)
   const argsKey = JSON.stringify(args)
   const refetch = React.useCallback(() => setReloadTick((t) => t + 1), [])
   const inFlightRef = React.useRef<Promise<void> | null>(null)
   const pendingRunRef = React.useRef<(() => void) | null>(null)
+  // Identity of what is being invoked - as opposed to reloadTick/speed/
+  // machineRevision, which re-run the effect for a genuinely fresh network
+  // call but must not blank the value already on screen while it is in
+  // flight (stale-while-revalidate).
+  const identityKey = `${machineId ?? ''}|${moduleId}|${method}|${argsKey}`
+  const lastIdentityRef = React.useRef<string | null>(null)
+  // Dedupes the error toast: a poll that keeps failing with the exact same
+  // message should only interrupt the user once, not on every tick.
+  const lastErrorRef = React.useRef<string | undefined>(undefined)
 
   React.useEffect(() => {
     if (!visible || !documentVisible || !machineId) return
     let cancelled = false
-    setValue(undefined)
+    if (lastIdentityRef.current !== identityKey) {
+      setValue(undefined)
+      setError(undefined)
+      lastIdentityRef.current = identityKey
+    }
     const run = (): void => {
       if (inFlightRef.current) {
         pendingRunRef.current = run
@@ -141,10 +175,24 @@ function useInvokeValue(
       const work = (async (): Promise<void> => {
         try {
           const next = await moduleCall(moduleId, method, ...args)
-          if (!cancelled) setValue(next)
+          if (!cancelled) {
+            setValue(next)
+            setError(undefined)
+          }
         } catch (err) {
           if (!cancelled) {
-            useApp.getState().showNotice('error', `${moduleId}.${method}: ${errorMessage(err)}`)
+            const message = `${moduleId}.${method}: ${errorMessage(err)}`
+            setError(message)
+            // Reflects the true current state even when the toast below is
+            // suppressed - as a repeat of the last one, or as the server going
+            // away, which a page of blocks would otherwise report once per
+            // block per reconnect attempt for as long as it takes to come back.
+            if (lastErrorRef.current !== message) {
+              lastErrorRef.current = message
+              if (!isTransportNoise(err, useApp.getState().server)) {
+                useApp.getState().showNotice('error', message)
+              }
+            }
           }
         }
       })()
@@ -192,23 +240,47 @@ function useInvokeValue(
     reloadTick
   ])
 
-  return [applyPath(value, source.path, scope), refetch]
+  return [applyPath(value, source.path, scope), refetch, error]
 }
 
-function identityPoint(p: HistoryPoint): HistoryPoint {
-  return p
+/** `keys` is what a `history` source is allowed to show - drop anything else so a live-tail
+ * point (which may carry fields the archive does not, or vice versa) cannot show a field
+ * for half a chart's width and then lose it at the archive/live seam. */
+function projectPoint(keys: readonly string[]): (p: HistoryPoint) => HistoryPoint {
+  return (p) => {
+    const out: HistoryPoint = { t: p.t }
+    for (const key of keys) {
+      const v = p[key]
+      if (typeof v === 'number') out[key] = v
+    }
+    return out
+  }
 }
 
 function useHistoryValue(moduleId: string, source: HistorySource, windowSec: number): unknown {
   const stream = source.stream
+  const manifest = useModuleManifest(moduleId)
+  // A module's own history is written under its id, but its live points arrive
+  // on whichever `series` stream it declared - not necessarily named the same.
+  // `liveEvent` says which; absent that, the module's one `series` stream (if
+  // it only has one) is the only reasonable default.
+  const liveEvent = source.liveEvent ?? manifest?.streams?.find((decl) => decl.kind === 'series')?.event ?? null
   const coreSystem = useApp((s) =>
     stream === SYSTEM_HISTORY_STREAM
       ? (s.system as unknown as HistoryPoint[])
       : EMPTY_HISTORY
   )
-  const moduleSeries = useModuleSeries<HistoryPoint>(moduleId, stream)
-  const live = stream === SYSTEM_HISTORY_STREAM ? coreSystem : moduleSeries
-  return useWindowedSeries(stream, windowSec, live, identityPoint)
+  const moduleSeries = useModuleSeries<HistoryPoint>(moduleId, liveEvent ?? '')
+  const rawLive = stream === SYSTEM_HISTORY_STREAM ? coreSystem : moduleSeries
+  const toPoint = React.useMemo(() => projectPoint(source.keys), [source.keys])
+  const live = React.useMemo(() => rawLive.map(toPoint), [rawLive, toPoint])
+  // A module's own history is only ever reachable through this archive query
+  // (nothing seeds the bus under the archive's own stream name), so short
+  // windows have to force it rather than trusting a live tail that does not
+  // exist yet. The server answers this from its 30-minute RAM ring, not disk,
+  // so a 60s chart does not wait on the five-minute flush.
+  const forceArchive = stream !== SYSTEM_HISTORY_STREAM
+  return useWindowedSeries(stream, windowSec, live, toPoint, undefined, forceArchive)
 }
 
 function useCoreValue(source: CoreSource, scope: unknown): unknown {
@@ -224,15 +296,21 @@ function useCoreValue(source: CoreSource, scope: unknown): unknown {
 function StreamData({ moduleId, source, opts, children }: Omit<BlockDataProps, 'source'> & {
   source: StreamSource
 }): React.JSX.Element {
-  const value = useStreamValue(moduleId, source, opts.scope)
+  const value = useStreamValue(
+    moduleId,
+    source,
+    opts.scope,
+    opts.windowSec ?? DEFAULT_BLOCK_WINDOW_SEC,
+    opts.visible
+  )
   return React.createElement(React.Fragment, null, children({ value, refetch: NOOP }))
 }
 
 function InvokeData({ moduleId, source, opts, children }: Omit<BlockDataProps, 'source'> & {
   source: InvokeSource
 }): React.JSX.Element {
-  const [value, refetch] = useInvokeValue(moduleId, source, opts.visible, opts.scope)
-  return React.createElement(React.Fragment, null, children({ value, refetch }))
+  const [value, refetch, error] = useInvokeValue(moduleId, source, opts.visible, opts.scope)
+  return React.createElement(React.Fragment, null, children({ value, refetch, error }))
 }
 
 function HistoryData({ moduleId, source, opts, children }: Omit<BlockDataProps, 'source'> & {

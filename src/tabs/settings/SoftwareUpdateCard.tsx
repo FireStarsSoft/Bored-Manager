@@ -21,7 +21,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
-import { errorMessage, formatBytes } from '@/lib/utils'
+import { formatBytes } from '@/lib/utils'
 import { FilePickerButton } from './shared'
 
 function progressLabel(state: UpdateState): string {
@@ -55,6 +55,7 @@ function progressPct(state: UpdateState): number | null {
  */
 function SoftwareUpdateCard(): React.JSX.Element {
   const showNotice = useApp((s) => s.showNotice)
+  const noticeError = useApp((s) => s.noticeError)
   const savedUrl = useApp((s) => s.settings?.update.lastUrl ?? '')
   const savedRepo = useApp((s) => s.settings?.update.repo ?? DEFAULT_UPDATE_REPO)
   const updateSettings = useApp((s) => s.updateSettings)
@@ -64,15 +65,33 @@ function SoftwareUpdateCard(): React.JSX.Element {
   const [repoInfo, setRepoInfo] = React.useState<UpdateRepoInfo | null>(null)
   const [checkingRepo, setCheckingRepo] = React.useState(false)
   const [confirmInstall, setConfirmInstall] = React.useState(false)
+  const server = useApp((s) => s.server)
 
   React.useEffect(() => {
     const off = api.update.onState(setState)
     void api.update
       .state()
       .then((s) => setState((cur) => cur ?? s))
-      .catch((err) => showNotice('error', errorMessage(err)))
+      .catch(noticeError)
     return off
-  }, [showNotice])
+  }, [noticeError])
+
+  // A reconnect means the server process may not be the one that set the
+  // locally-held state - most importantly, the one that was mid-"applying"
+  // when the socket dropped is gone, and the new process starts back at
+  // idle/ready. Without this the card stays locked on "Handing over to the
+  // update script..." forever once the real update has already finished.
+  const prevServerRef = React.useRef(server)
+  React.useEffect(() => {
+    const wasOpen = prevServerRef.current === 'open'
+    prevServerRef.current = server
+    if (server === 'open' && !wasOpen) {
+      void api.update
+        .state()
+        .then(setState)
+        .catch(noticeError)
+    }
+  }, [server, noticeError])
 
   React.useEffect(() => {
     setUrl((cur) => cur || savedUrl)
@@ -111,7 +130,7 @@ function SoftwareUpdateCard(): React.JSX.Element {
       setRepoInfo(info)
     } catch (err) {
       setRepoInfo(null)
-      showNotice('error', errorMessage(err))
+      noticeError(err)
     } finally {
       setCheckingRepo(false)
     }
@@ -129,7 +148,7 @@ function SoftwareUpdateCard(): React.JSX.Element {
       if (next.phase === 'ready') showNotice('info', 'The archive passed every check')
       else if (next.error) showNotice('error', next.error)
     } catch (err) {
-      showNotice('error', errorMessage(err))
+      noticeError(err)
     }
   }
 
@@ -140,7 +159,7 @@ function SoftwareUpdateCard(): React.JSX.Element {
       if (next.phase === 'ready') showNotice('info', 'The archive passed every check')
       else if (next.error) showNotice('error', next.error)
     } catch (err) {
-      showNotice('error', errorMessage(err))
+      noticeError(err)
     }
   }
 

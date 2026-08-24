@@ -4,6 +4,7 @@ import { useApp } from '@/state/store'
 import { IntervalBadge } from '@/components/IntervalBadge'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { now } from '@/lib/clock'
 import { cn } from '@/lib/utils'
 
 /** "12s ago" / "3m ago" / "1h 4m ago" */
@@ -37,17 +38,17 @@ export function SlowRefresh({
 }): React.JSX.Element {
   const refreshing = useApp((s) => s.slowRefreshing[target] === true)
   const refreshSlow = useApp((s) => s.refreshSlow)
-  const [now, setNow] = React.useState(() => Date.now())
+  const [nowMs, setNowMs] = React.useState(() => now())
 
   React.useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 5000)
+    const id = setInterval(() => setNowMs(now()), 5000)
     return () => clearInterval(id)
   }, [])
 
   return (
     <div className={cn('flex items-center gap-1.5 text-[0.65rem] text-muted-foreground', className)}>
       <IntervalBadge slow={target} />
-      <span>{formatAge(at, now)}</span>
+      <span>{formatAge(at, nowMs)}</span>
       <Tooltip>
         <TooltipTrigger asChild>
           <Button

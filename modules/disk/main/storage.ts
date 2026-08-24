@@ -12,6 +12,12 @@ import { LSBLK_CMD, parseLsblk } from './lsblk'
 export class StorageService {
   latest: StorageSnapshot | null = null
   readonly poller: ModulePoller
+  /**
+   * True once the module has stopped. `df`/`lsblk` get up to 20 seconds, so a
+   * sample can easily outlive a disable, a reload or a disconnect; emitting
+   * afterwards would use a revoked context.
+   */
+  private stopped = false
 
   constructor(private ctx: ModuleContext) {
     this.poller = ctx.createPoller('storage', () => this.sample())
@@ -19,9 +25,12 @@ export class StorageService {
 
   reset(): void {
     this.latest = null
+    // A reset means the machine changed, not that the module is gone.
+    this.stopped = false
   }
 
   dispose(): void {
+    this.stopped = true
     this.poller.stop()
   }
 
@@ -62,6 +71,7 @@ export class StorageService {
       filesystems,
       devices: parseLsblk(sec.get('LSBLK') ?? '')
     }
+    if (this.stopped) return
     this.latest = snap
     this.ctx.emit('storage', snap)
   }

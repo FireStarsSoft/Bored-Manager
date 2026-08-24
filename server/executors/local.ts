@@ -22,6 +22,23 @@ const DEFAULT_TIMEOUT_MS = 30_000
 const DEFAULT_KILL_GRACE_MS = 500
 const READ_FILE_MAX_BYTES = 2 * 1024 * 1024
 
+/**
+ * What every command run through this executor gets on top of the server's
+ * own environment.
+ *
+ * `LANG` alone does not settle the locale: POSIX ranks `LC_ALL` above every
+ * `LC_*`, and those above `LANG`. A server started under `LC_ALL=de_DE.UTF-8`
+ * - or merely `LC_NUMERIC=fr_FR.UTF-8` - therefore still had procps printing
+ * `12,5` for a CPU percentage, where every parser here reads a dot: each row
+ * failed its regex and was skipped, leaving the Sub services list and the
+ * Overview top-consumer cards with no readings at all and nothing logged.
+ * `LC_ALL` is the one setting that outranks whatever the server inherited.
+ *
+ * The interactive shell below deliberately does NOT get this. A terminal is
+ * for a person, and `LC_ALL=C` would take UTF-8 away from them.
+ */
+const COMMAND_ENV = { LANG: 'C', LC_ALL: 'C' } as const
+
 type SpawnFunction = (command: string, args: string[], options: SpawnOptions) => ChildProcess
 type KillProcess = (pid: number, signal: NodeJS.Signals) => boolean
 
@@ -584,7 +601,7 @@ export class LocalExecutor implements Executor {
     let child: ChildProcess
     try {
       child = this.spawn('bash', ['-c', command], {
-        env: { ...process.env, LANG: 'C' },
+        env: { ...process.env, ...COMMAND_ENV },
         detached: true,
         stdio: ['pipe', 'pipe', 'pipe']
       })
@@ -632,7 +649,7 @@ export class LocalExecutor implements Executor {
     let child: ChildProcess
     try {
       child = this.spawn('bash', ['-c', command], {
-        env: { ...process.env, LANG: 'C' },
+        env: { ...process.env, ...COMMAND_ENV },
         detached: true,
         stdio: ['pipe', 'pipe', 'pipe']
       })

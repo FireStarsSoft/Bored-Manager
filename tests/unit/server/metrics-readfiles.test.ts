@@ -113,6 +113,106 @@ describe('SystemMetricsService local file fast path', () => {
     })
   })
 
+  /**
+   * The hostname is asked for once and kept for the life of the connection,
+   * so the /proc fast path stays free of processes. An empty answer is not
+   * an answer: a run that timed out, or a target with no `hostname` at all,
+   * used to be cached exactly like a real name and every later snapshot of
+   * that connection - the machine header included - reported no host, with
+   * nothing left to retry it.
+   */
+  it('asks again for a hostname the target did not answer', async () => {
+    await withFakeClock(1_000, async () => {
+      const sets = [first, second, first, second]
+      let at = 0
+      const exec = vi.fn(async (_command: string, _options?: unknown) =>
+        exec.mock.calls.length <= 2
+          ? { stdout: '', stderr: 'timed out', code: 124 }
+          : { stdout: 'bench-host\n', stderr: '', code: 0 }
+      )
+      const target = {
+        connected: true,
+        readFiles: vi.fn(async (paths: string[]): Promise<ReadFileResult[]> => {
+          const files = sets[at++] ?? second
+          return paths.map((path) => ({
+            path,
+            ok: true,
+            text: files[path as keyof ProcFiles] ?? ''
+          }))
+        }),
+        exec
+      } as unknown as ConnectionManager
+      const snapshots: Array<{ hostname: string }> = []
+      const service = new SystemMetricsService((snapshot) => snapshots.push(snapshot), target)
+
+      // The first tick never emits - a rate needs two readings.
+      await sample(service)
+      vi.setSystemTime(2_000)
+      await sample(service)
+      expect(snapshots.at(-1)?.hostname).toBe('')
+      expect(exec).toHaveBeenCalledTimes(2)
+
+      vi.setSystemTime(3_000)
+      await sample(service)
+      expect(snapshots.at(-1)?.hostname).toBe('bench-host')
+
+      // And once it does answer, that is the last process this path spawns.
+      vi.setSystemTime(4_000)
+      await sample(service)
+      expect(snapshots.at(-1)?.hostname).toBe('bench-host')
+      expect(exec).toHaveBeenCalledTimes(3)
+    })
+  })
+
+  /**
+   * A core that is offline or hot-unplugged prints no line in /proc/stat at
+   * all. Counting up from cpu0 until one is missing therefore stopped at the
+   * first gap: a sixteen-core box with cpu3 parked showed three bars, and a
+   * box whose cpu0 was parked showed none - the card sat on skeletons.
+   */
+  it('lists every core /proc/stat printed, including past a gap', async () => {
+    await withFakeClock(1_000, async () => {
+      const gapped = {
+        ...first,
+        '/proc/stat':
+          'cpu 300 0 300 2400 0 0 0 0\n' +
+          'cpu0 100 0 100 800 0 0 0 0\n' +
+          'cpu1 100 0 100 800 0 0 0 0\n' +
+          'cpu3 100 0 100 800 0 0 0 0\n'
+      }
+      const later = {
+        ...gapped,
+        '/proc/stat':
+          'cpu 450 0 450 2600 0 0 0 0\n' +
+          'cpu0 150 0 150 900 0 0 0 0\n' +
+          'cpu1 100 0 100 900 0 0 0 0\n' +
+          'cpu3 200 0 200 800 0 0 0 0\n'
+      }
+      const sets = [gapped, later]
+      let at = 0
+      const target = {
+        connected: true,
+        readFiles: vi.fn(async (paths: string[]): Promise<ReadFileResult[]> => {
+          const files = sets[at++] ?? later
+          return paths.map((path) => ({
+            path,
+            ok: true,
+            text: files[path as keyof ProcFiles] ?? ''
+          }))
+        }),
+        exec: vi.fn(async () => ({ stdout: 'bench-host\n', stderr: '', code: 0 }))
+      } as unknown as ConnectionManager
+      const snapshots: Array<{ cpu: { perCore: number[] } }> = []
+      const service = new SystemMetricsService((snapshot) => snapshots.push(snapshot), target)
+
+      await sample(service)
+      vi.setSystemTime(2_000)
+      await sample(service)
+
+      expect(snapshots.at(-1)?.cpu.perCore).toEqual([50, 0, 100])
+    })
+  })
+
   it('suppresses the first cumulative-rate sample after collectors are re-enabled', async () => {
     await withFakeClock(1_000, async () => {
       const huge = {
@@ -154,13 +254,21 @@ describe('SystemMetricsService local file fast path', () => {
         diskRead: number
         diskWrite: number
       }> = []
+      // Rates divide by a monotonic clock now (see metrics.ts's `dt`), not
+      // `Date.now()` - immune to the clock stepping, but also not something
+      // `vi.setSystemTime()` advances. Driven by hand here, one second per
+      // step, to match the wall-clock jumps this test simulates below.
+      let mono = 0
       const service = new SystemMetricsService(
         (snapshot) => snapshots.push(snapshot),
-        target
+        target,
+        'system-metrics',
+        () => mono
       )
 
       await sample(service)
       vi.setSystemTime(2_000)
+      mono = 1_000
       await sample(service)
       service.configure({
         ...DEFAULT_SETTINGS.collectors,
@@ -169,9 +277,11 @@ describe('SystemMetricsService local file fast path', () => {
         disk: false
       })
       vi.setSystemTime(3_000)
+      mono = 2_000
       await sample(service)
       service.configure(DEFAULT_SETTINGS.collectors)
       vi.setSystemTime(4_000)
+      mono = 3_000
       await sample(service)
       expect(snapshots.at(-1)).toMatchObject({
         cpu: { total: 0 },
@@ -182,6 +292,7 @@ describe('SystemMetricsService local file fast path', () => {
       })
 
       vi.setSystemTime(5_000)
+      mono = 4_000
       await sample(service)
       expect(snapshots.at(-1)).toMatchObject({
         cpu: { total: 50 },
@@ -190,6 +301,45 @@ describe('SystemMetricsService local file fast path', () => {
         diskRead: 2_048,
         diskWrite: 3_072
       })
+    })
+  })
+
+  it('keeps a normal rate when the wall clock steps backward mid-run, deriving dt from the monotonic clock instead', async () => {
+    await withFakeClock(10_000, async () => {
+      const sets = [first, second]
+      let at = 0
+      const target = {
+        connected: true,
+        readFiles: vi.fn(async (paths: string[]): Promise<ReadFileResult[]> => {
+          const files = sets[at++]
+          return paths.map((path) => ({
+            path,
+            ok: true,
+            text: files[path as keyof ProcFiles] ?? ''
+          }))
+        }),
+        exec: vi.fn(async () => ({ stdout: 'bench-host\n', stderr: '', code: 0 }))
+      } as unknown as ConnectionManager
+      const snapshots: Array<{ netRx: number; netTx: number }> = []
+      let mono = 0
+      const service = new SystemMetricsService(
+        (snapshot) => snapshots.push(snapshot),
+        target,
+        'system-metrics',
+        () => mono
+      )
+
+      await sample(service)
+      // The server's own clock is stepped BACKWARD here (an admin running
+      // `date -s`, or NTP correcting drift). The old wall-clock-only `dt`
+      // (`t - prev.t`) would have gone negative and been floored to 0.001 by
+      // `Math.max`, turning this same byte delta into a spike - one real
+      // second passed, and only the monotonic clock says so.
+      vi.setSystemTime(7_000)
+      mono = 1_000
+      await sample(service)
+
+      expect(snapshots.at(-1)).toMatchObject({ netRx: 2_000, netTx: 3_000 })
     })
   })
 })

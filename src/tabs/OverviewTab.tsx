@@ -26,6 +26,9 @@ const CARD_POINTS = 180
 /** Stable identity, so "no settings yet" does not look like a change. */
 const EMPTY_WIDGETS: Record<string, boolean> = {}
 
+/** Shown instead of a per-process list when the Overview's top-consumers collector is not running. */
+const TOP_OFF_TEXT = 'Top consumers collector is off - enable it in Settings -> Data collection'
+
 const liveCpu = (s: SystemSnapshot): ChartPoint => ({ t: s.t, cpu: s.cpu.total })
 const liveMem = (s: SystemSnapshot): ChartPoint => ({
   t: s.t,
@@ -277,6 +280,18 @@ function OverviewBody(): React.JSX.Element {
   const memPct = curSys?.mem.total ? (curSys.mem.used / curSys.mem.total) * 100 : 0
 
   /**
+   * The four cards' per-process lists and the Top processes widget all come
+   * from the one top-consumers collector (server/services/top.ts), so they
+   * go quiet together - the same two settings IntervalBadge reads for its
+   * "off" state (DETAIL_GATE_KEY in IntervalBadge.tsx). `topActive` drops a
+   * snapshot taken before the collector stopped, so a card cannot go on
+   * showing processes that may not even be running any more.
+   */
+  const topOff =
+    settings?.detailPolling.overviewTop === 'off' || settings?.refresh.processes === 'paused'
+  const topActive = topOff ? null : top
+
+  /**
    * A click handler only when that page exists. These four cards belong to the
    * app but link to a module's detail page, so with the module disabled there
    * is nowhere to go - and a card that looks clickable but does nothing is
@@ -325,7 +340,12 @@ function OverviewBody(): React.JSX.Element {
         formatValue={formatPct}
         onClick={linkTo('processes', 'main')}
       >
-        <TopConsumers entries={top?.cpu} format={formatPct} color="cpu" />
+        <TopConsumers
+          entries={topActive?.cpu}
+          format={formatPct}
+          color="cpu"
+          emptyText={topOff ? TOP_OFF_TEXT : undefined}
+        />
       </StatCard>
     )
   }
@@ -352,7 +372,12 @@ function OverviewBody(): React.JSX.Element {
         formatValue={formatPct}
         onClick={linkTo('processes', 'main')}
       >
-        <TopConsumers entries={top?.memory} format={formatBytes} color="mem" />
+        <TopConsumers
+          entries={topActive?.memory}
+          format={formatBytes}
+          color="mem"
+          emptyText={topOff ? TOP_OFF_TEXT : undefined}
+        />
       </StatCard>
     )
   }
@@ -377,13 +402,15 @@ function OverviewBody(): React.JSX.Element {
         onClick={linkTo('network', 'traffic')}
       >
         <TopConsumers
-          entries={top?.network}
+          entries={topActive?.network}
           format={formatRate}
           color="net"
           emptyText={
-            top
-              ? 'No per-process traffic this tick (rates come from TCP sockets; other users need sudo)'
-              : undefined
+            topOff
+              ? TOP_OFF_TEXT
+              : topActive
+                ? 'No per-process traffic this tick (rates come from TCP sockets; other users need sudo)'
+                : undefined
           }
         />
       </StatCard>
@@ -414,13 +441,15 @@ function OverviewBody(): React.JSX.Element {
         onClick={linkTo('disk', 'devices')}
       >
         <TopConsumers
-          entries={top?.disk}
+          entries={topActive?.disk}
           format={formatRate}
           color="disk"
           emptyText={
-            top
-              ? 'No process I/O this tick - cache hits, kernel writeback and other users are not attributed to a process'
-              : undefined
+            topOff
+              ? TOP_OFF_TEXT
+              : topActive
+                ? 'No process I/O this tick - cache hits, kernel writeback and other users are not attributed to a process'
+                : undefined
           }
         />
       </StatCard>
@@ -432,7 +461,7 @@ function OverviewBody(): React.JSX.Element {
   if (on('appServices', true)) pushCore('appServices', 7, <AppServicesCard />)
   if (on('perCoreCpu') && col?.cpu !== false) pushCore('perCoreCpu', 10, <PerCoreCard />)
   if (on('loadUptime')) pushCore('loadUptime', 40, <LoadUptimeCard />)
-  if (on('topProcesses')) pushCore('topProcesses', 50, <TopProcessesCard />)
+  if (on('topProcesses') && !topOff) pushCore('topProcesses', 50, <TopProcessesCard />)
 
   const moduleCards = collectOverviewWidgets(enabledIds, widgets, specsList, true)
   const cards: OverviewCard[] = [...coreCards, ...moduleCards]

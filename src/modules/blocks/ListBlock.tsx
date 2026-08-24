@@ -22,7 +22,7 @@ export function ListBlockView({ block, ctx }: { block: ListBlock; ctx: BlockCtx 
           <div className="divide-y divide-border/40 text-xs">
             {shown.map((row, i) => (
               <div
-                key={String(row[block.columns[0]?.key] ?? i)}
+                key={`${i}-${String(row[block.columns[0]?.key] ?? '')}`}
                 className="flex items-center gap-2 py-1"
               >
                 {block.columns.map((col, ci) => (

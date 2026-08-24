@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { spawn } from 'node:child_process'
+import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { RequestHandler } from 'express'
 
 function codeOf(error: unknown): string | undefined {
@@ -121,6 +122,45 @@ export class RequestTracker {
   drain(): Promise<void> {
     if (this.active === 0) return Promise.resolve()
     return new Promise((resolve) => this.waiters.add(resolve))
+  }
+}
+
+export interface RestartLauncher {
+  spawn: typeof spawn
+}
+
+/**
+ * Nothing outside systemd is watching this process, so quitting for a
+ * restart would just be "stop" - it has to launch its own replacement first.
+ * This runs the CLI's own `start` subcommand (the launcher that already knows
+ * how to skip a rebuild, detect an already-running instance, etc.), detached
+ * so it outlives the exit() the caller makes once this resolves, with its
+ * output appended to the same app.log a manual `bored-manager start` uses.
+ * Must only be called after the PID file this process held has been
+ * released: `bored-manager start` refuses to run over a pidfile whose owner
+ * still answers to `kill -0`, which during a restart is this process itself.
+ */
+export async function launchDetachedReplacement(
+  appRoot: string,
+  appLogPath: string,
+  launcher: RestartLauncher = { spawn }
+): Promise<void> {
+  const logFd = openSync(appLogPath, 'a', 0o600)
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const child = launcher.spawn('bash', [join(appRoot, 'bored-manager'), 'start'], {
+        cwd: appRoot,
+        detached: true,
+        stdio: ['ignore', logFd, logFd]
+      })
+      child.once('error', reject)
+      child.once('spawn', () => {
+        child.unref()
+        resolve()
+      })
+    })
+  } finally {
+    closeSync(logFd)
   }
 }
 

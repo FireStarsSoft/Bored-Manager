@@ -1,4 +1,5 @@
 import * as React from 'react'
+import type { DetailPollingSettings } from '@shared/types'
 import { REFRESH_INTERVAL_MS } from '@shared/types'
 import { useApp } from '@/state/store'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -18,6 +19,7 @@ const FAST_LABELS: Record<string, string> = {
   processes: 'Processes',
   network: 'Network detail',
   disk: 'Disk activity',
+  bmc: 'BMC tables & drawer probes',
   openwrt: 'Router status & binding engine',
   'service-fleet': 'Fleet pages'
 }
@@ -26,12 +28,23 @@ const SLOW_LABELS: Record<string, string> = {
   storage: 'File systems & devices',
   container: 'Container disk usage',
   network: 'Interface inventory',
+  bmc: 'Power-state sweep',
   openwrt: 'Log scan & self-heal',
   'service-fleet': 'Fleet sweep'
 }
 
-/** These two are only collected while their detail collector is enabled. */
-const DETAIL_GATED = new Set(['network', 'disk'])
+/**
+ * fast keys whose collector can be switched off independently of its refresh
+ * speed, mapped to the detailPolling entry that says so. `processes` has no
+ * detailPolling key of its own - the app-wide Overview top consumers toggle
+ * (`overviewTop`) covers it, since that is what actually starts and stops
+ * the collector (see applyPollers in server/ipc.ts).
+ */
+const DETAIL_GATE_KEY: Partial<Record<string, keyof DetailPollingSettings>> = {
+  network: 'network',
+  disk: 'disk',
+  processes: 'overviewTop'
+}
 
 /**
  * How often the section it sits in is refreshed. Two sections of the same
@@ -49,11 +62,10 @@ export function IntervalBadge({
 }): React.JSX.Element {
   const speed = useApp((s) => (fast ? s.settings?.refresh[fast] : undefined))
   const seconds = useApp((s) => (slow ? s.settings?.slowRefresh[slow] : undefined))
-  const detailOff = useApp((s) =>
-    fast && DETAIL_GATED.has(fast)
-      ? s.settings?.detailPolling[fast as 'network' | 'disk'] === 'off'
-      : false
-  )
+  const detailOff = useApp((s) => {
+    const key = fast ? DETAIL_GATE_KEY[fast] : undefined
+    return key ? s.settings?.detailPolling[key] === 'off' : false
+  })
 
   let label: string
   if (!fast) {

@@ -61,6 +61,8 @@
     {
       "type": "section",
       "title": "TCP quality & routing",
+      "slowTarget": "network",
+      "slowAt": { "kind": "stream", "event": "snapshot", "path": "inventoryAt" },
       "blocks": [
         {
           "type": "keyValue",
@@ -70,7 +72,7 @@
             { "key": "proto.retransTotal", "label": "TCP retransmits (total)" },
             { "key": "info.gateway", "label": "Gateway" },
             { "key": "info.gatewayIface", "label": "Gateway interface" },
-            { "key": "info.dnsServers", "label": "DNS servers" }
+            { "key": "info.dnsServers", "label": "DNS servers", "format": "badges" }
           ]
         }
       ]

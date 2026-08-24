@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
+import { now } from './clock'
 
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs))
@@ -10,8 +11,34 @@ export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** Drop samples older than `maxAgeMs` from the front of a time-ordered ring. */
-export function pruneByAge<T extends { t: number }>(arr: T[], maxAgeMs: number, now = Date.now()): T[] {
+/**
+ * Drop samples older than `maxAgeMs` from the front of a time-ordered ring.
+ *
+ * `now` defaults to the ring's own newest sample, not the wall clock: a
+ * backgrounded tab that missed a few ticks, or a browser clock sitting
+ * minutes off from the server's, should still show its last `maxAgeMs` of
+ * data instead of an empty ring because `Date.now()` did not agree with the
+ * timestamps already in it.
+ */
+/**
+ * Append a live sample to a time-ordered series. A server clock stepped
+ * backwards mid-session hands out samples older than what the ring already
+ * holds; appended as-is they sit out of order, and a chart draws the run of
+ * them as a zig-zag across the whole plot. The overwritten stretch is dropped
+ * in favour of the new sample - after a backward step there is nothing
+ * truthful to keep for those timestamps anyway.
+ */
+export function appendByTime<T extends { t: number }>(arr: readonly T[], value: T): T[] {
+  let end = arr.length
+  while (end > 0 && arr[end - 1].t >= value.t) end--
+  return [...arr.slice(0, end), value]
+}
+
+export function pruneByAge<T extends { t: number }>(
+  arr: T[],
+  maxAgeMs: number,
+  now = arr.at(-1)?.t ?? Date.now()
+): T[] {
   const cutoff = now - maxAgeMs
   let i = 0
   while (i < arr.length && arr[i].t < cutoff) i++
@@ -69,7 +96,17 @@ export function formatUptime(sec: number): string {
 
 /** "5m" / "2h 3m" - elapsed time since an absolute ms timestamp (a `startedAt`-style field). */
 export function formatDuration(startedAtMs: number): string {
-  return formatUptime(Math.max(0, (Date.now() - startedAtMs) / 1000))
+  return formatUptime(Math.max(0, (now() - startedAtMs) / 1000))
+}
+
+/** A clock reading of an epoch ms timestamp, in this browser's own locale/timezone. */
+export function formatTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString()
+}
+
+/** Date and clock reading of an epoch ms timestamp, in this browser's own locale/timezone. */
+export function formatDateTime(ms: number): string {
+  return new Date(ms).toLocaleString()
 }
 
 /**

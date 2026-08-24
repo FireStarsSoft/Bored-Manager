@@ -26,7 +26,7 @@ is equivalent to having no active Overview tab for the core collectors.
 
 ### A. No active data page
 
-- Active pollers: `system-metrics:local`, `core:services`
+- Active pollers: `core:system-metrics:local`, `core:services`
 - System-wide process creations over 60 seconds: **214**
 - Server CPU samples (30-second spacing): **0.3%, 0.3%, 0.2%, 0.2%, 0.2%**
   (mean **0.24%**)
@@ -37,7 +37,7 @@ is equivalent to having no active Overview tab for the core collectors.
 
 ### B. Overview active
 
-- Active pollers: `system-metrics:local`, `top-consumers:local`,
+- Active pollers: `core:system-metrics:local`, `core:top-consumers:local`,
   `core:services`
 - System-wide process creations over 60 seconds: **276**
 - Server CPU samples (30-second spacing): **0.4%, 0.4%, 0.3%, 0.3%, 0.3%**
@@ -90,3 +90,27 @@ seconds with one persistent `nvidia-smi -lms` process, one process query per
 sample, and zero children left after disposal. Steady-state GPU process
 creation is therefore **2 → 1 per tick**, plus the one long-lived metrics
 process; unit tests cover retry backoff and the bounded fallback path.
+
+## What these numbers do and do not cover (as of 0.4.0)
+
+Everything above was measured against a **0.3.2** build with module runtimes
+switched off, so it is a floor for the core collectors, not a figure for a
+loaded install. 0.4.0 changed several of the costs it measures, and none of
+those changes are in the numbers above:
+
+- `applyPollers()` no longer walks the history retention sweep on every tab
+  click, socket close and machine switch (`server-core#7`).
+- A module activation reuses the compiled bundle when the folder hash has not
+  changed, instead of importing a fresh cache-busted copy per machine
+  (`modules-host#9`).
+- `modules:list` and `push:modules-list` no longer carry every module's README
+  and CHANGELOG - those moved to `modules:docs`, read when the Details dialog
+  opens - and specs are cached per spec-file stamp (`renderer-core#13`).
+- The Services page keeps its serialised unit list between ticks, and the BMC
+  and OpenWRT config stores no longer re-read their JSON from disk every tick
+  (`modules-fleet-bmc#11`, `#12`).
+
+Re-running scenarios A and B **with the default modules enabled** is the open
+item; it needs the same WSL session as the run above, because the fork counter
+is system-wide and only the delta against an identical environment means
+anything. Until that run happens, treat this file as the 0.3.x record it is.

@@ -23,10 +23,13 @@
   "include": [
     "tests/**/*.ts",
     "tests/**/*.tsx",
+    // Renderer components reached from a test are typechecked here too, so this
+    // project needs the renderer's ambient declarations (the CSS side-effect
+    // import in OverviewGrid, __APP_VERSION__) just as tsconfig.web.json does.
+    "src/vite-env.d.ts",
     "server/env.d.ts",
     "scripts/check-protocol-contract.ts",
     "scripts/seed-settings.ts",
     "vitest.config.ts"
-  ],
-  "exclude": ["tests/unit/modules/openwrt.test.ts"]
+  ]
 }

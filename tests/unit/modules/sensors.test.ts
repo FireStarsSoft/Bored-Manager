@@ -75,6 +75,17 @@ describe('parseSensors', () => {
     ])
   })
 
+  it('keeps two hwmon devices that share both name and label apart, by their bus-qualified chip id', () => {
+    const rows = parseSensors(
+      '',
+      ['drivetemp-hwmon2|temp1|Composite|38000||', 'drivetemp-hwmon3|temp1|Composite|39000||'].join('\n')
+    )
+    expect(rows.map((r) => r.label).sort()).toEqual([
+      'drivetemp-hwmon2 Composite',
+      'drivetemp-hwmon3 Composite'
+    ])
+  })
+
   it('falls back to hwmon when lm-sensors produced nothing', () => {
     const rows = parseSensors('', 'coretemp|temp1|Package|47000|80000|100000')
     expect(rows).toEqual([
@@ -131,6 +142,19 @@ describe('toKindPoint / seriesFromHistory', () => {
     expect(Object.keys(point!).filter((k) => k !== 't')).toHaveLength(7)
     expect(point).not.toHaveProperty('t', sensors[0].value)
     expect(toKindPoint({ t: 1, sensors: [] }, 'fan')).toBeNull()
+  })
+
+  it('keeps a CPU chip in the cap even when an alphabetically earlier chip fills every other slot', () => {
+    const gpuReadings = Array.from({ length: 8 }, (_, i) =>
+      reading({ chip: 'amdgpu-pci-0100', label: `Sensor ${i}`, kind: 'temp', value: 50 + i })
+    )
+    const sensors = [...gpuReadings, reading({ chip: 'coretemp-isa-0000', label: 'Core 0', kind: 'temp', value: 44 })]
+    const point = toKindPoint({ t: 1, sensors }, 'temp')
+    expect(point).not.toBeNull()
+    expect(point).toHaveProperty('Core 0', 44)
+    expect(Object.keys(point!).filter((k) => k !== 't')).toHaveLength(8)
+    // The 9th and last GPU reading is the one that no longer fits.
+    expect(point).not.toHaveProperty('Sensor 7')
   })
 
   it('rebuilds temp points from history and leaves empty kinds empty', () => {

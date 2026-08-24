@@ -151,7 +151,9 @@ function TimeAreaChart({
   yAxisWidth,
   formatValue,
   legend,
-  heightClass
+  heightClass,
+  kind = 'area',
+  stacked = false
 }: {
   data: ChartPoint[]
   series: SeriesDef[]
@@ -162,6 +164,8 @@ function TimeAreaChart({
   formatValue?: (v: number) => string
   legend?: boolean
   heightClass: string
+  kind?: 'area' | 'line' | 'bar'
+  stacked?: boolean
 }): React.JSX.Element {
   const leftSeries = React.useMemo(() => series.filter((s) => s.axis !== 'right'), [series])
   const rightSeries = React.useMemo(() => series.filter((s) => s.axis === 'right'), [series])
@@ -190,6 +194,8 @@ function TimeAreaChart({
           data={data}
           index="t"
           series={areaSeries}
+          chartKind={kind}
+          type={stacked ? 'stacked' : 'default'}
           timeAxis
           xTicks={distinct(time.ticks, time.format)}
           xTickFormatter={time.format}
@@ -227,7 +233,9 @@ export function Sparkline({
   max,
   className,
   formatValue,
-  legend
+  legend,
+  kind,
+  stacked
 }: {
   data: ChartPoint[]
   series: SeriesDef[]
@@ -236,6 +244,8 @@ export function Sparkline({
   formatValue?: (v: number) => string
   /** Defaults to on for multi-series charts. */
   legend?: boolean
+  kind?: 'area' | 'line' | 'bar'
+  stacked?: boolean
 }): React.JSX.Element {
   return (
     <TimeAreaChart
@@ -248,6 +258,8 @@ export function Sparkline({
       formatValue={formatValue}
       legend={legend}
       heightClass={cn('h-28', className)}
+      kind={kind}
+      stacked={stacked}
     />
   )
 }
@@ -259,7 +271,9 @@ export function DetailChart({
   max,
   height = 'h-36',
   formatValue,
-  legend
+  legend,
+  kind,
+  stacked
 }: {
   data: ChartPoint[]
   series: SeriesDef[]
@@ -268,6 +282,8 @@ export function DetailChart({
   formatValue?: (v: number) => string
   /** Defaults to on for multi-series charts. */
   legend?: boolean
+  kind?: 'area' | 'line' | 'bar'
+  stacked?: boolean
 }): React.JSX.Element {
   return (
     <TimeAreaChart
@@ -280,6 +296,8 @@ export function DetailChart({
       formatValue={formatValue}
       legend={legend}
       heightClass={height}
+      kind={kind}
+      stacked={stacked}
     />
   )
 }

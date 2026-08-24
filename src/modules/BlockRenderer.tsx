@@ -1,8 +1,9 @@
 import * as React from 'react'
 import type { Block, PageSpec, WidgetSpec } from '@shared/module-ui'
-import { useApp } from '@/state/store'
 import { DragHandle } from '@/components/SectionCard'
-import { useHistoryWindow } from '@/components/WindowPicker'
+import { IntervalBadge } from '@/components/IntervalBadge'
+import { WindowPicker, useHistoryWindow, useOverviewWindow } from '@/components/WindowPicker'
+import { useApp } from '@/state/store'
 import { SectionBlockView } from './blocks/SectionBlock'
 import { SubnavBlockView } from './blocks/SubnavBlock'
 import { NoteBlockView } from './blocks/NoteBlock'
@@ -28,6 +29,13 @@ import { CheckFormBlockView } from './blocks/CheckFormBlock'
  */
 export interface BlockCtx {
   moduleId: string
+  /**
+   * The active machine this context was built for; null/undefined when
+   * nothing is connected. Lets a block (terminal, log, form) act against the
+   * machine it actually applies to rather than whatever is active by the time
+   * it runs, and lets it reset local state when that machine changes.
+   */
+  machineId?: string | null
   /** False while the page/widget is not the one on screen - gates `invoke` polling. */
   visible: boolean
   /** Chart window in seconds a `chart` block falls back to when it has none of its own. */
@@ -125,6 +133,21 @@ function blockKey(block: Block, index: number): string {
   return `${t}-${index}`
 }
 
+/** `blocks`/`else`/`rowDetail` groups nested inside one block - same shape a `section` or `conditional` renders. */
+function nestedBlockGroups(block: Block): Block[][] {
+  const b = block as unknown as Record<string, unknown>
+  const groups: Block[][] = []
+  if (Array.isArray(b.blocks)) groups.push(b.blocks as Block[])
+  if (Array.isArray(b.else)) groups.push(b.else as Block[])
+  if (Array.isArray(b.rowDetail)) groups.push(b.rowDetail as Block[])
+  return groups
+}
+
+/** Whether a page has anything a window picker would affect - no point showing one otherwise. */
+function pageHasChart(blocks: Block[]): boolean {
+  return blocks.some((block) => block.type === 'chart' || nestedBlockGroups(block).some(pageHasChart))
+}
+
 export function BlockList({ blocks, ctx }: { blocks: Block[]; ctx: BlockCtx }): React.JSX.Element {
   return (
     <>
@@ -149,10 +172,16 @@ export function ModulePage({
   spec: PageSpec
   visible: boolean
 }): React.JSX.Element {
-  const [windowSec] = useHistoryWindow()
-  const ctx: BlockCtx = { moduleId, visible, windowSec, compact: false }
+  const [windowSec, setWindowSec] = useHistoryWindow()
+  const machineId = useApp((s) => s.activeMachineId)
+  const ctx: BlockCtx = { moduleId, machineId, visible, windowSec, compact: false }
   return (
     <div className="h-full overflow-y-auto p-3">
+      {pageHasChart(spec.blocks) && (
+        <div className="mb-3 flex items-center justify-end gap-2">
+          <WindowPicker value={windowSec} onChange={setWindowSec} />
+        </div>
+      )}
       <div className="grid grid-cols-1 gap-3">
         <ModuleErrorBoundary what={`Page "${moduleId}/${pageId}"`}>
           <BlockList blocks={spec.blocks} ctx={ctx} />
@@ -174,9 +203,17 @@ export function ModuleWidget({
   spec: WidgetSpec
   visible?: boolean
 }): React.JSX.Element {
-  const overviewWindow = useApp((s) => s.overviewWindow)
+  const overviewWindow = useOverviewWindow()
+  const machineId = useApp((s) => s.activeMachineId)
+  // The interval marker every app-owned Overview card carries; module cards
+  // read their module's own fast key so the same question ("how stale can
+  // this be?") is answerable on every card on the grid.
+  const fastKey = useApp(
+    (s) => s.modules.find((m) => m.manifest.id === moduleId)?.manifest.fastInterval
+  )
   const ctx: BlockCtx = {
     moduleId,
+    machineId,
     visible,
     windowSec: spec.window ?? overviewWindow,
     compact: true
@@ -194,6 +231,11 @@ export function ModuleWidget({
       <div className="absolute left-2 top-2 z-10">
         <DragHandle />
       </div>
+      {fastKey && (
+        <div className="absolute right-2 top-2 z-10">
+          <IntervalBadge fast={fastKey} />
+        </div>
+      )}
       <ModuleErrorBoundary what={`Card "${moduleId}.${widgetId}"`}>
         <BlockList blocks={spec.blocks} ctx={ctx} />
       </ModuleErrorBoundary>

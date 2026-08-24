@@ -23,9 +23,18 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(pkg.version)
   },
   build: {
-    ssr: resolve(__dirname, 'server/index.ts'),
+    ssr: true,
     outDir: resolve(__dirname, 'out/server'),
     emptyOutDir: true,
-    rollupOptions: { output: { entryFileNames: 'index.mjs' } }
+    rollupOptions: {
+      // `unlock` is a separate entry (not just a CLI branch inside index.ts)
+      // so `./bored-manager unlock` loads only what clearing a login lockout
+      // actually needs, instead of the whole server module graph.
+      input: {
+        index: resolve(__dirname, 'server/index.ts'),
+        unlock: resolve(__dirname, 'server/unlock.ts')
+      },
+      output: { entryFileNames: '[name].mjs' }
+    }
   }
 })

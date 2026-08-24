@@ -27,30 +27,98 @@ function firstOption(field: FormField): string {
   return field.options?.[0]?.value ?? ''
 }
 
+/** One resolved value in the shape the field edits: a tick is a boolean, everything else is text. */
+export function toFieldValue(field: FormField, raw: unknown): string | boolean {
+  if (field.input === 'checkbox') return raw === true || raw === 'true'
+  return raw == null ? '' : String(raw)
+}
+
 /**
  * A field's starting value: the open row wins over the spec's own `initial`,
  * which wins over the first choice of a static select. Everything else starts
  * empty, so a form never quietly submits a value nobody typed.
+ *
+ * A field with `initialFrom` is filled in later, when its source first
+ * answers - see `FieldSeeds`.
  */
 export function initialFieldState(fields: readonly FormField[], scope: unknown): FieldState {
   const out: FieldState = {}
   for (const field of fields) {
     const fromScope = field.initialFromScope ? resolvePath(scope, field.initialFromScope) : undefined
     const raw = fromScope ?? field.initial ?? (field.input === 'select' ? firstOption(field) : undefined)
-    if (field.input === 'checkbox') out[field.key] = raw === true || raw === 'true'
-    else out[field.key] = raw == null ? '' : String(raw)
+    out[field.key] = toFieldValue(field, raw)
   }
   return out
 }
 
-/** Turn the edit state into what the module's method is called with. */
+/**
+ * Renders nothing: it subscribes to the sources fields declared in
+ * `initialFrom` and hands each first answer back to the form, which decides
+ * whether the field is still free to be filled in (see `seedField` in
+ * FormBlock/CheckFormBlock). A component per field rather than one lookup
+ * because each source is a subscription of its own, and hooks cannot be
+ * called in a loop over a spec.
+ */
+export function FieldSeeds({
+  fields,
+  moduleId,
+  visible,
+  onSeed
+}: {
+  fields: readonly FormField[]
+  moduleId: string
+  visible: boolean
+  onSeed: (field: FormField, value: unknown) => void
+}): React.JSX.Element {
+  return (
+    <>
+      {fields
+        .filter((field) => field.initialFrom)
+        .map((field) => (
+          <BlockData key={field.key} moduleId={moduleId} source={field.initialFrom!} opts={{ visible }}>
+            {({ value }) => <Seed field={field} value={value} onSeed={onSeed} />}
+          </BlockData>
+        ))}
+    </>
+  )
+}
+
+function Seed({
+  field,
+  value,
+  onSeed
+}: {
+  field: FormField
+  value: unknown
+  onSeed: (field: FormField, value: unknown) => void
+}): null {
+  React.useEffect(() => {
+    // undefined is "the source has not answered yet", not a value to seed with.
+    if (value === undefined) return
+    onSeed(field, value)
+  }, [field, value, onSeed])
+  return null
+}
+
+/**
+ * Turn the edit state into what the module's method is called with.
+ *
+ * An untouched `number` field is sent as an empty string, not as a number.
+ * `Number('')` is 0 and `Number('x')` is NaN, and a module has no way to tell
+ * either from a 0 somebody meant - so a form whose help text says "leave a
+ * field empty to keep what the kernel has" was in fact submitting 0 for every
+ * field the user did not fill in, which every bounded check then rejected.
+ * With `''` the module sees "not provided", the same as any other empty input.
+ */
 export function coerceFormValues(fields: readonly FormField[], state: FieldState): FormValues {
   const out: FormValues = {}
   for (const field of fields) {
     const raw = state[field.key]
     if (field.input === 'checkbox') out[field.key] = raw === true
-    else if (field.input === 'number') out[field.key] = Number(raw)
-    else out[field.key] = typeof raw === 'string' ? raw : String(raw ?? '')
+    else if (field.input === 'number') {
+      const text = typeof raw === 'string' ? raw.trim() : String(raw ?? '')
+      out[field.key] = text === '' ? '' : Number(text)
+    } else out[field.key] = typeof raw === 'string' ? raw : String(raw ?? '')
   }
   return out
 }

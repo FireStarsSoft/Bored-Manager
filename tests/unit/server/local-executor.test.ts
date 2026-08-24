@@ -97,6 +97,40 @@ describe('LocalExecutor child lifecycle', () => {
     )
   })
 
+  it('runs commands in the C locale whatever the server itself was started under', async () => {
+    const child = new FakeChild(501)
+    const envs: Array<NodeJS.ProcessEnv | undefined> = []
+    const executor = new LocalExecutor({
+      spawn: (_command, _args, options) => {
+        envs.push(options.env)
+        return child.asChild()
+      },
+      killProcess: vi.fn(() => true),
+      killGraceMs: 10,
+      loadPty: () => null
+    })
+
+    const previous = process.env.LC_ALL
+    process.env.LC_ALL = 'de_DE.UTF-8'
+    let result: ReturnType<typeof executor.exec>
+    try {
+      result = executor.exec('ps -o pid=,pcpu=,rss= -p 1', { timeoutMs: 0 })
+    } finally {
+      if (previous === undefined) delete process.env.LC_ALL
+      else process.env.LC_ALL = previous
+    }
+    child.closed(0)
+    await result
+
+    // POSIX ranks LC_ALL above every LC_* and those above LANG, so `LANG: 'C'`
+    // on its own left a server started under a comma-decimal locale reading
+    // `12,5` out of `ps` - where every parser downstream wants a dot, drops
+    // the row, and leaves the services list with no CPU or memory at all.
+    expect(envs).toHaveLength(1)
+    expect(envs[0]).toMatchObject({ LANG: 'C', LC_ALL: 'C' })
+    await executor.dispose()
+  })
+
   it('terminates the detached process group TERM then KILL and waits for close', async () => {
     vi.useFakeTimers()
     const child = new FakeChild(201)

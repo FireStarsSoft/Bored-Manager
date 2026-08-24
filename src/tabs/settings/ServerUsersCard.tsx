@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { AlertTriangle, RefreshCw, Save, UserPlus } from 'lucide-react'
 import type { SessionIdleUnit, UserAccount } from '@shared/types'
+import { APP_SETTINGS_LIMITS } from '@shared/app-settings'
 import { DEFAULT_USERNAME, isOpenBind } from '@shared/types'
 import { api } from '@/lib/api'
 import { useApp } from '@/state/store'
@@ -30,15 +31,24 @@ function ServerUsersCard(): React.JSX.Element {
   const updateSettings = useApp((s) => s.updateSettings)
   const setSettingsFull = useApp((s) => s.setSettingsFull)
   const showNotice = useApp((s) => s.showNotice)
+  const noticeError = useApp((s) => s.noticeError)
   const auth = useApp((s) => s.auth)
   const adoptSession = useApp((s) => s.adoptSession)
+  const setReauthPending = useApp((s) => s.setReauthPending)
   const requireLogin = useApp((s) => s.requireLogin)
 
   const [portDraft, setPortDraft] = React.useState('')
   const [hostDraft, setHostDraft] = React.useState('')
   const [allowedHostsDraft, setAllowedHostsDraft] = React.useState('')
   const [trustProxyDraft, setTrustProxyDraft] = React.useState(false)
+  const [maxFailuresDraft, setMaxFailuresDraft] = React.useState('')
+  const [idleValueDraft, setIdleValueDraft] = React.useState('')
   const [restartNeeded, setRestartNeeded] = React.useState(false)
+  // Whether app:restart comes back on its own (systemd) or has to launch its
+  // own replacement first - see server/index.ts. Defaults to the systemd
+  // assumption so the extra guidance below only appears once this is known
+  // for sure, never as a false alarm while it is still loading.
+  const [supervised, setSupervised] = React.useState(true)
   const [users, setUsers] = React.useState<UserAccount[] | null>(null)
   const [newUser, setNewUser] = React.useState({ username: '', password: '' })
   const [passwordFor, setPasswordFor] = React.useState<string | null>(null)
@@ -47,6 +57,8 @@ function ServerUsersCard(): React.JSX.Element {
   const [adminPasswordPrompt, setAdminPasswordPrompt] = React.useState(false)
 
   const server = settings?.server
+  const listening = settings?.auth
+  const idle = listening?.sessionIdle
   React.useEffect(() => {
     if (!server) return
     setPortDraft(String(server.port))
@@ -54,6 +66,29 @@ function ServerUsersCard(): React.JSX.Element {
     setAllowedHostsDraft(server.allowedHosts.join(', '))
     setTrustProxyDraft(server.trustProxy)
   }, [server?.port, server?.host, server?.allowedHosts, server?.trustProxy]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  React.useEffect(() => {
+    if (listening) setMaxFailuresDraft(String(listening.maxFailures))
+  }, [listening?.maxFailures])
+
+  React.useEffect(() => {
+    if (idle) setIdleValueDraft(String(idle.value))
+  }, [idle?.value])
+
+  React.useEffect(() => {
+    let cancelled = false
+    void api.app
+      .info()
+      .then((info) => {
+        if (!cancelled) setSupervised(info.supervised)
+      })
+      .catch(() => {
+        // Guidance text is a nicety; the restart button works either way.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const loadUsers = React.useCallback(async () => {
     try {
@@ -72,10 +107,8 @@ function ServerUsersCard(): React.JSX.Element {
     [auth?.username]
   )
 
-  if (!settings || !server) return <></>
+  if (!settings || !server || !listening || !idle) return <></>
 
-  const listening = settings.auth
-  const idle = listening.sessionIdle
   // The default account ships without one, so this is the normal first-run
   // state - and the reason "Require login" cannot be switched on yet.
   const passwordless = (users ?? []).filter((u) => !u.hasPassword).map((u) => u.username)
@@ -111,6 +144,36 @@ function ServerUsersCard(): React.JSX.Element {
     }
   }
 
+  const commitMaxFailures = async (): Promise<void> => {
+    const parsed = parseInt(maxFailuresDraft, 10)
+    const { min, max } = APP_SETTINGS_LIMITS.authMaxFailures
+    const value = Number.isFinite(parsed)
+      ? Math.min(max, Math.max(min, parsed))
+      : listening.maxFailures
+    setMaxFailuresDraft(String(value))
+    if (value === listening.maxFailures) return
+    try {
+      await updateSettings({ auth: { maxFailures: value } })
+    } catch (err) {
+      setMaxFailuresDraft(String(listening.maxFailures))
+      noticeError(err)
+    }
+  }
+
+  const commitIdleValue = async (): Promise<void> => {
+    const parsed = parseInt(idleValueDraft, 10)
+    const { min, max } = APP_SETTINGS_LIMITS.sessionIdleValue
+    const value = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : idle.value
+    setIdleValueDraft(String(value))
+    if (value === idle.value) return
+    try {
+      await updateSettings({ auth: { sessionIdle: { ...idle, value } } })
+    } catch (err) {
+      setIdleValueDraft(String(idle.value))
+      noticeError(err)
+    }
+  }
+
   /**
    * Switching the login on ends this browser's free ride too: the socket it is
    * holding was opened without a session, so it is either replaced by one that
@@ -119,6 +182,12 @@ function ServerUsersCard(): React.JSX.Element {
    * reporting that as an expired session.
    */
   const setLoginRequired = async (enabled: boolean): Promise<void> => {
+    // Switching it on costs this browser its socket: the server closes it with
+    // a 4401 as soon as the setting lands, which on its own reads as a session
+    // that expired - login form, remembered machines gone. What actually
+    // happens next is one of the two endings below, so the store is told to
+    // wait for them rather than act on the close.
+    if (enabled) setReauthPending(true)
     try {
       const saved = await api.auth.setEnabled(enabled)
       setSettingsFull(saved)
@@ -141,23 +210,34 @@ function ServerUsersCard(): React.JSX.Element {
         setAdminPasswordPrompt(true)
         return
       }
-      showNotice('error', errorMessage(err))
+      noticeError(err)
+    } finally {
+      // Nothing came of it, or adoptSession/requireLogin already cleared this:
+      // either way the next 4401 is a real one again.
+      setReauthPending(false)
     }
   }
 
   /** Set the default account's password, require a login, and use it here. */
   const enableLoginWithPassword = async (password: string): Promise<void> => {
     setUsers(await api.auth.setPassword(DEFAULT_USERNAME, password))
-    const saved = await api.auth.setEnabled(true)
-    setSettingsFull(saved)
-    const login = await api.auth.login(DEFAULT_USERNAME, password)
-    if (!login.ok) {
-      showNotice('info', 'A login is now required')
-      requireLogin()
-      return
+    // As in setLoginRequired: the 4401 that follows is this browser's own
+    // doing, and the session that answers it is created two lines below.
+    setReauthPending(true)
+    try {
+      const saved = await api.auth.setEnabled(true)
+      setSettingsFull(saved)
+      const login = await api.auth.login(DEFAULT_USERNAME, password)
+      if (!login.ok) {
+        showNotice('info', 'A login is now required')
+        requireLogin()
+        return
+      }
+      await adoptSession()
+      showNotice('info', `A login is now required - you are signed in as ${DEFAULT_USERNAME}`)
+    } finally {
+      setReauthPending(false)
     }
-    await adoptSession()
-    showNotice('info', `A login is now required - you are signed in as ${DEFAULT_USERNAME}`)
   }
 
   return (
@@ -236,6 +316,21 @@ function ServerUsersCard(): React.JSX.Element {
           <Switch checked={trustProxyDraft} onCheckedChange={setTrustProxyDraft} />
         </div>
 
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-sm">Reconnect on start</div>
+            <div className="text-xs text-muted-foreground">
+              When the server starts, redial the machines it was watching before - local always,
+              SSH only where a password was saved
+            </div>
+          </div>
+          <Switch
+            aria-label="Reconnect on start"
+            checked={server.reconnectOnStart}
+            onCheckedChange={(v) => void updateSettings({ server: { reconnectOnStart: v } })}
+          />
+        </div>
+
         {!listening.enabled && isOpenBind(server.host) && (
           <Alert variant="destructive">
             <AlertTriangle className="text-destructive" aria-hidden />
@@ -256,6 +351,15 @@ function ServerUsersCard(): React.JSX.Element {
             <AlertDescription>
               It is only read when the server starts, so the WebUI is still on{' '}
               <span className="mono">{location.host}</span>.
+              {!supervised && (
+                <>
+                  {' '}
+                  Nothing is supervising this process, so restarting launches a
+                  replacement itself rather than relying on systemd. If the
+                  WebUI does not come back, run{' '}
+                  <span className="mono">./bored-manager start</span> on the host.
+                </>
+              )}
             </AlertDescription>
             <div className="mt-2">
               <Button
@@ -297,13 +401,13 @@ function ServerUsersCard(): React.JSX.Element {
             </div>
           </div>
           <Input
-            value={String(listening.maxFailures)}
+            aria-label="Wrong passwords before locking"
+            value={maxFailuresDraft}
             inputMode="numeric"
             className="w-20 shrink-0 text-right"
-            onChange={(e) => {
-              const value = Math.max(1, parseInt(e.target.value, 10) || 1)
-              void updateSettings({ auth: { maxFailures: value } })
-            }}
+            onChange={(e) => setMaxFailuresDraft(e.target.value)}
+            onBlur={() => void commitMaxFailures()}
+            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
           />
         </div>
 
@@ -316,13 +420,13 @@ function ServerUsersCard(): React.JSX.Element {
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <Input
-              value={String(idle.value)}
+              aria-label="Sign out when idle"
+              value={idleValueDraft}
               inputMode="numeric"
               className="w-16 text-right"
-              onChange={(e) => {
-                const value = Math.max(0, parseInt(e.target.value, 10) || 0)
-                void updateSettings({ auth: { sessionIdle: { ...idle, value } } })
-              }}
+              onChange={(e) => setIdleValueDraft(e.target.value)}
+              onBlur={() => void commitIdleValue()}
+              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
             />
             <SelectField
               value={idle.unit}
@@ -398,7 +502,7 @@ function ServerUsersCard(): React.JSX.Element {
                     setNewUser({ username: '', password: '' })
                     showNotice('info', 'Account created')
                   })
-                  .catch((err: unknown) => showNotice('error', errorMessage(err)))
+                  .catch(noticeError)
               }}
             >
               <UserPlus className="size-3.5" /> Add
@@ -448,7 +552,7 @@ function ServerUsersCard(): React.JSX.Element {
               setUsers(list)
               showNotice('info', `${username} deleted`)
             })
-            .catch((err: unknown) => showNotice('error', errorMessage(err)))
+            .catch(noticeError)
         }}
       />
     </Card>

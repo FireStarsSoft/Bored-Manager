@@ -86,7 +86,11 @@ cmd_start() {
     "$APP_DIR/run.sh" --build-only
   fi
   mkdir -p "$APP_DIR/data"
-  nohup node "$APP_DIR/out/server/index.mjs" >> "$APP_DIR/data/app.log" 2>&1 &
+  # The server already writes every line to data/app.log itself (see
+  # server/log.ts) as well as to its own stderr; redirecting stdout/stderr
+  # here too used to duplicate every line. /dev/null just catches whatever
+  # never goes through that logger (a crash before it's set up, for example).
+  nohup node "$APP_DIR/out/server/index.mjs" >/dev/null 2>&1 &
   echo "Started (pid $!)"
   print_url
 }
@@ -142,7 +146,7 @@ cmd_status() {
 }
 
 cmd_unlock() {
-  node "$APP_DIR/out/server/index.mjs" unlock
+  node "$APP_DIR/out/server/unlock.mjs"
 }
 
 download() {

@@ -1,7 +1,14 @@
 import * as React from 'react'
 import { Download, ExternalLink } from 'lucide-react'
-import type { ModuleInstallState, ModuleCatalog, ModuleDescriptor, RegistryEntry } from '@shared/modules'
+import type {
+  ModuleInstallState,
+  ModuleCatalog,
+  ModuleDescriptor,
+  ModuleDocs,
+  RegistryEntry
+} from '@shared/modules'
 import { compareVersions } from '@shared/modules'
+import { api } from '@/lib/api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -12,7 +19,7 @@ import {
   DialogTitle
 } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { formatBytes } from '@/lib/utils'
+import { errorMessage, formatBytes } from '@/lib/utils'
 
 export function moduleProgressLabel(state: ModuleInstallState): string {
   if (state.phase === 'extracting') return 'Unpacking the archive...'
@@ -35,6 +42,11 @@ export function moduleProgressPct(state: ModuleInstallState): number | null {
   return Math.min(100, Math.round((p.receivedBytes / p.totalBytes) * 100))
 }
 
+/**
+ * A module's own documentation. The text is fetched for the module being
+ * opened rather than carried on every module list: those are pushed to every
+ * browser on every install, toggle and reload (see ModuleDescriptor).
+ */
 export function ModuleDetailsDialog({
   module,
   onClose
@@ -42,10 +54,37 @@ export function ModuleDetailsDialog({
   module: ModuleDescriptor | null
   onClose: () => void
 }): React.JSX.Element {
+  const id = module?.manifest.id ?? null
+  const [text, setText] = React.useState<ModuleDocs | null>(null)
+  const [failed, setFailed] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    if (!id) return
+    let live = true
+    setText(null)
+    setFailed(null)
+    api.modules.docs(id).then(
+      (value) => {
+        if (live) setText(value)
+      },
+      (err: unknown) => {
+        if (live) setFailed(errorMessage(err))
+      }
+    )
+    return () => {
+      live = false
+    }
+  }, [id])
+
   const docs = [
-    { id: 'readme', label: 'README', file: 'README.md', text: module?.readme ?? '' },
-    { id: 'changelog', label: 'CHANGELOG', file: 'CHANGELOG.md', text: module?.changelog ?? '' }
+    { id: 'readme', label: 'README', file: 'README.md', text: text?.readme ?? '' },
+    { id: 'changelog', label: 'CHANGELOG', file: 'CHANGELOG.md', text: text?.changelog ?? '' }
   ]
+  const body = (doc: (typeof docs)[number]): string => {
+    if (failed) return `Could not read ${doc.file}: ${failed}`
+    if (!text) return 'Loading...'
+    return doc.text || `This module ships no ${doc.file}.`
+  }
   return (
     <Dialog open={module != null} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="sm:max-w-3xl">
@@ -67,7 +106,7 @@ export function ModuleDetailsDialog({
             {docs.map((d) => (
               <TabsContent key={d.id} value={d.id} className="min-h-0">
                 <pre className="mono max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md bg-muted p-2.5 text-[0.7rem] leading-relaxed">
-                  {d.text || `This module ships no ${d.file}.`}
+                  {body(d)}
                 </pre>
               </TabsContent>
             ))}

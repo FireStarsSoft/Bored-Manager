@@ -4,6 +4,7 @@
       "type": "section",
       "title": "File systems",
       "slowTarget": "storage",
+      "slowAt": { "kind": "stream", "event": "storage", "path": "t" },
       "blocks": [
         {
           "type": "table",

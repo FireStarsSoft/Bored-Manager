@@ -27,7 +27,8 @@ Two things stay in the app even though they look like they belong to a module, a
 ```mermaid
 flowchart LR
   notInstalled[Not installed] -->|"install: check, write, compile"| enabled[Enabled]
-  enabled -->|"toggle (instant)"| disabled[Disabled]
+  notInstalled -->|"install, defaultEnabled: false"| disabled[Disabled]
+  enabled -->|"toggle (instant)"| disabled
   disabled -->|"toggle (instant)"| enabled
   enabled -->|"update / reload"| enabled
   enabled -->|"uninstall"| notInstalled
@@ -39,6 +40,8 @@ flowchart LR
 | Enable / disable | no | no | Only a flag in `data/user-settings/modules.json`. Pollers stop, the page and cards disappear, immediately. |
 | Reload | no | no | Recompile `main/` → `.dist/main.mjs`, cache-bust `import()`, activate again. |
 | Install / update / uninstall | no | no | The module is a folder. esbuild compiles its main half; the renderer already knows how to draw `ui/*.json`. |
+
+Which of the two an install lands on is the manifest's `defaultEnabled`: a module that ships off comes up off, the same as it would if it had been in the folder at boot, and enabling it is one click in Settings → Modules. An **update** never touches that - whatever the user chose is what the module comes back as, on or off.
 
 Disabling is what you want for "stop collecting this". Uninstalling is for "remove the code". Reload is for "I edited the files on disk".
 
@@ -73,8 +76,8 @@ Every archive the installer grades is hashed (SHA-256 of the **zip bytes**, befo
 
 | Check id | Level | Meaning |
 |---|---|---|
-| `catalog-verified` | pass | That exact `id` + `sha256` is in the catalog |
-| `unverified-source` | warning | Not listed, or the hash does not match — confirm before installing |
+| `catalog-verified` | pass | The URL you installed from is a catalog entry's `download` and the zip's `sha256` matches it. Only a URL install can earn this — a picked file has no provenance to bind to an entry, so it always shows the warning below, even when it is byte-for-byte a reviewed release |
+| `unverified-source` | warning | Not a URL install, not listed, or the hash does not match — confirm before installing |
 | `default` | warning | This would overwrite a module that **shipped with the app** (`source: "default"`) |
 
 A GitHub host or a file you picked is `trusted` for the older "Source of the archive" warning; a zip from somewhere else is not. That is independent of the catalog: a github.com link is not automatically the reviewed version of that module, and a file on disk can still be a byte-for-byte copy of a reviewed release.
@@ -152,6 +155,26 @@ Then:
 
 The full check table is in [MODULE-RULESET.md](MODULE-RULESET.md#the-checks-the-installer-runs).
 
+### When an interrupted operation cannot be undone
+
+Each step above is journalled under `data/module-transactions/`, and the next
+start rolls back whatever was in flight. Occasionally it cannot: the disk that
+filled up is still full, a permission still refuses, a `data/` directory was
+put back by hand without its snapshot. The app starts anyway and says so in
+Settings → Modules, with the reason. Until it is settled, installing, updating
+and removing modules is blocked and the module that transaction belongs to is
+kept switched off - its folder may be half of one version and half of another.
+
+**Retry recovery** runs the same pass again, which is what to use once the disk
+has room or the permission is fixed; it needs no restart. **Discard** is the way
+out when it will never succeed. It only stops the blocking - nothing is deleted:
+the journal is kept as `<id>.json.discarded`, its snapshot of the module's
+config and data stays beside it, and the previous version of the module folder
+is moved to `data/module-transactions/<id>.backup` rather than removed. The
+module's own folder is left exactly as the interrupted operation left it, and
+the module stays switched off until you reload it (or install it again) - which
+is how you tell the app the files on disk are the ones that should run.
+
 ## What an app update does to modules
 
 `scripts/update.sh` replaces the whole app folder, which would take custom modules with it. So after restoring `data/`, the script:
@@ -171,7 +194,11 @@ To bring a quarantined module back: update its source for the new app version an
 | `data/user-settings/settings.json` | kept and migrated |
 | `data/users/` | **kept** (accounts and saved connections) |
 | `data/secret.key` | **kept** (passwords and the session secret stay decryptable) |
-| `data/metrics/` (chart history) | deleted |
+| `data/user-settings/module-config/<id>.json` | **kept** — it sits inside `user-settings/`, so a rule the user changed survives the module folder being replaced |
+| `data/module-data/<id>/` | **kept** — what each module remembers per machine: tags it invented, job history, saved forms |
+| `data/known-hosts.json`, `data/connections.json`, `data/sessions/` | **kept** — SSH host keys, saved targets, and browsers that stay logged in |
+| `data/metrics/` (chart history) | deleted, a module's own streams with it |
+
 
 ## Settings a module reads
 
@@ -189,7 +216,7 @@ A module with settings of its **own** — limits, thresholds, anything the app h
 
 ## Migrating from before modules existed
 
-A settings file with `settingsVersion` below 3 has a switch per feature and a fixed list of extended Overview cards. On the first start of a current build that file is rewritten through v3 (module enable flags, `overviewWidgets`), v4 (server/auth/update), v5 (theme) and v6 (`docker` → `container` interval and widget keys). The conversion only ever *disables*: a module you have since switched on is not turned off again by an old file.
+A settings file with `settingsVersion` below 3 has a switch per feature and a fixed list of extended Overview cards. On the first start of a current build that file is rewritten through v3 (module enable flags, `overviewWidgets`), v4 (server/auth/update), v5 (theme), v6 (`docker` → `container` interval and widget keys) and v7 (the Host allowlist and reverse-proxy trust under `server`). The conversion only ever *disables*: a module you have since switched on is not turned off again by an old file.
 
 The same conversion runs when you **import** a settings file exported by an older version.
 

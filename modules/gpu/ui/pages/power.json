@@ -40,6 +40,7 @@
                   "label": "Check interval (s)",
                   "input": "number",
                   "initial": 10,
+                  "initialFrom": { "kind": "stream", "event": "autocap", "path": "intervalSec" },
                   "help": "2 to 3600. How often the machine is asked whether it is busy."
                 },
                 {
@@ -47,6 +48,7 @@
                   "label": "Busy means",
                   "input": "select",
                   "initial": "docker",
+                  "initialFrom": { "kind": "stream", "event": "autocap", "path": "trigger" },
                   "options": [
                     { "value": "docker", "label": "Any container is running (docker ps)" },
                     { "value": "gpu", "label": "A compute process is on that GPU (nvidia-smi)" }

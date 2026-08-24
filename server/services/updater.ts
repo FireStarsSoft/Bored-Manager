@@ -9,8 +9,10 @@ import {
   lstatSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   unlinkSync
 } from 'fs'
 import { constants as fsConstants } from 'fs'
@@ -45,6 +47,37 @@ import { extractZip } from './zip'
 
 const MAX_ARCHIVE_BYTES = 300 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000
+export const UPDATE_WORKSPACE_PREFIX = 'bored-manager-update-'
+const STALE_WORKSPACE_MS = 60 * 60 * 1000
+
+/**
+ * scripts/update.sh removes its own workspace once it is done (see
+ * remove_workspace there), but a run that never got that far - the app
+ * quitting before the helper was launched, the helper being killed - leaves
+ * one behind. Swept on every UpdaterService startup, same as
+ * cleanupStaleUploadDirs in ./../uploads.
+ */
+export function cleanupStaleUpdateWorkspaces(
+  baseDir = tmpdir(),
+  now = Date.now(),
+  maxAgeMs = STALE_WORKSPACE_MS
+): void {
+  try {
+    for (const entry of readdirSync(baseDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(UPDATE_WORKSPACE_PREFIX)) continue
+      const path = join(baseDir, entry.name)
+      try {
+        if (now - statSync(path).mtimeMs >= maxAgeMs) {
+          rmSync(path, { recursive: true, force: true })
+        }
+      } catch {
+        // A concurrently removed or unreadable stale folder is harmless.
+      }
+    }
+  } catch {
+    // Temp cleanup is best effort; workspace creation still reports real errors.
+  }
+}
 
 interface ActiveOperation {
   generation: number
@@ -61,8 +94,18 @@ export class UpdaterService {
   private stagedRoot: string | null = null
   private stagedDigest: string | null = null
   private checksum: 'ok' | 'skipped' = 'skipped'
+  // Read once at startup - the process that just took over from update.sh -
+  // and kept here rather than re-read from disk on every request, so that
+  // *every* socket that connects while it is still unacknowledged gets it
+  // (see getPendingResult), not just whichever one happens to ask first.
+  private pendingResult: UpdateResult | null = this.readPendingResult()
 
-  constructor(private readonly onState: (state: UpdateState) => void) {}
+  constructor(
+    private readonly onState: (state: UpdateState) => void,
+    private readonly baseDir: string = tmpdir()
+  ) {
+    cleanupStaleUpdateWorkspaces(this.baseDir)
+  }
 
   getState(): UpdateState {
     return this.state
@@ -288,12 +331,11 @@ export class UpdaterService {
     return { ok: true }
   }
 
-  consumeResult(): UpdateResult | null {
+  private readPendingResult(): UpdateResult | null {
     const file = join(dataDir(), 'update-result.json')
     if (!existsSync(file)) return null
     try {
       const result = JSON.parse(readFileSync(file, 'utf8')) as UpdateResult
-      unlinkSync(file)
       if (typeof result?.ok !== 'boolean') return null
       return {
         ...result,
@@ -310,6 +352,31 @@ export class UpdaterService {
       }
       return null
     }
+  }
+
+  /**
+   * The post-update notice, or null once acknowledged. Every socket that
+   * connects while this is non-null is sent `push:update-result` (see
+   * server/index.ts) - unlike the old "whoever calls consumeResult() first
+   * wins" design, a browser that reconnects a few seconds after another one
+   * still gets to show it.
+   */
+  getPendingResult(): UpdateResult | null {
+    return this.pendingResult
+  }
+
+  /** Acknowledges the pending result: stops it being sent to new connections. */
+  consumeResult(): UpdateResult | null {
+    const result = this.pendingResult
+    if (result) {
+      this.pendingResult = null
+      try {
+        unlinkSync(join(dataDir(), 'update-result.json'))
+      } catch {
+        /* already gone */
+      }
+    }
+    return result
   }
 
   private beginOperation(): ActiveOperation {
@@ -486,7 +553,7 @@ export class UpdaterService {
 
   private createWorkspace(): string {
     this.discardWorkspace()
-    const workspace = mkdtempSync(join(tmpdir(), 'bored-manager-update-'))
+    const workspace = mkdtempSync(join(this.baseDir, UPDATE_WORKSPACE_PREFIX))
     chmodPrivate(workspace, 0o700)
     this.workspace = workspace
     return workspace

@@ -273,3 +273,205 @@ describe('module runtime validators', () => {
     )
   })
 })
+
+describe('bulk action arguments', () => {
+  const withMethods = { ...manifest, methods: ['stopMany'] }
+  const block = (action: Record<string, unknown>): Record<string, unknown> => ({
+    blocks: [
+      {
+        type: 'table',
+        source: { kind: 'invoke', method: 'stopMany' },
+        rowKey: 'id',
+        selectable: true,
+        columns: [{ key: 'id', label: 'Id' }],
+        bulkActions: [action]
+      }
+    ]
+  })
+
+  /**
+   * A bulk action is handed the whole selection, so there is no row to read a
+   * key off. Accepting the field and dropping it would shift every argument
+   * the module declared after it, which is worse than refusing the spec.
+   */
+  it('refuses argsFromRow on a bulk action', () => {
+    const problems = specProblems(
+      block({ label: 'Stop', method: 'stopMany', argsFromRow: ['id'] }),
+      { ...withMethods, methods: ['stopMany'] } as ModuleManifest
+    )
+    expect(problems).toContain(
+      'blocks[0].bulkActions[0].argsFromRow is not allowed on a bulk action: it acts on the selection, not on one row'
+    )
+  })
+
+  it('accepts the same action without it', () => {
+    expect(
+      specProblems(block({ label: 'Stop', method: 'stopMany' }), {
+        ...withMethods,
+        methods: ['stopMany']
+      } as ModuleManifest)
+    ).toEqual([])
+  })
+})
+
+describe('section columns bound', () => {
+  it('accepts up to 4 columns', () => {
+    const problems = specProblems(
+      { blocks: [{ type: 'section', columns: 4, blocks: [] }] },
+      manifest
+    )
+    expect(problems).toEqual([])
+  })
+
+  it('rejects a section asking for 5 columns - the renderer only has grid classes for up to 4', () => {
+    const problems = specProblems(
+      { blocks: [{ type: 'section', columns: 5, blocks: [] }] },
+      manifest
+    )
+    expect(problems).toContain('blocks[0].columns is not a valid number')
+  })
+})
+
+describe('table column cross-references', () => {
+  const withMethods = { ...manifest, methods: ['run'] }
+  const table = (overrides: Record<string, unknown>): Record<string, unknown> => ({
+    blocks: [
+      {
+        type: 'table',
+        source: { kind: 'invoke', method: 'run' },
+        columns: [
+          { key: 'name', label: 'Name' },
+          { key: 'status', label: 'Status' }
+        ],
+        ...overrides
+      }
+    ]
+  })
+
+  it('accepts filterKeys, sortDefault.key and groupModes[].key that all name a real column', () => {
+    const problems = specProblems(
+      table({
+        filterKeys: ['name'],
+        sortDefault: { key: 'status', dir: 'asc' },
+        groupModes: [{ id: 'byStatus', label: 'By status', key: 'status' }]
+      }),
+      withMethods
+    )
+    expect(problems).toEqual([])
+  })
+
+  it('rejects a filterKeys entry not among columns[].key', () => {
+    const problems = specProblems(table({ filterKeys: ['name', 'bogus'] }), withMethods)
+    expect(problems).toContain('blocks[0].filterKeys: "bogus" is not one of columns[].key')
+  })
+
+  it('rejects a sortDefault.key not among columns[].key', () => {
+    const problems = specProblems(
+      table({ sortDefault: { key: 'bogus', dir: 'asc' } }),
+      withMethods
+    )
+    expect(problems).toContain('blocks[0].sortDefault.key: "bogus" is not one of columns[].key')
+  })
+
+  it('rejects a groupModes[].key not among columns[].key', () => {
+    const problems = specProblems(
+      table({ groupModes: [{ id: 'g', label: 'G', key: 'bogus' }] }),
+      withMethods
+    )
+    expect(problems).toContain('blocks[0].groupModes[0].key: "bogus" is not one of columns[].key')
+  })
+
+  it('accepts a rowKey that is intentionally not one of the displayed columns', () => {
+    const problems = specProblems(table({ rowKey: 'id' }), withMethods)
+    expect(problems).toEqual([])
+  })
+
+  /**
+   * A tree groupMode's `key` names each row's own parent-reference field,
+   * matched against another row's `parentIdKey` (table-logic.ts's buildTree) -
+   * the same "id, not necessarily displayed" role as `parentIdKey` itself, not
+   * "group by this column". Only a flat groupMode (no parentIdKey) needs its
+   * `key` to be a real, visible column.
+   */
+  it('accepts a tree groupMode whose key is a parent-reference field, not a displayed column', () => {
+    const problems = specProblems(
+      table({
+        groupModes: [{ id: 'tree', label: 'By parent', key: 'parentId', parentIdKey: 'id' }]
+      }),
+      withMethods
+    )
+    expect(problems).toEqual([])
+  })
+
+  it('skips the cross-check entirely when columns itself is invalid, instead of cascading confusing errors', () => {
+    const problems = specProblems(
+      {
+        blocks: [
+          {
+            type: 'table',
+            source: { kind: 'invoke', method: 'run' },
+            columns: [],
+            filterKeys: ['bogus']
+          }
+        ]
+      },
+      withMethods
+    )
+    expect(problems).toContain('blocks[0].columns is not a non-empty array')
+    expect(problems).not.toContain('blocks[0].filterKeys: "bogus" is not one of columns[].key')
+  })
+})
+
+describe('section slowAt', () => {
+  const withStream: ModuleManifest = {
+    ...manifest,
+    streams: [
+      { event: 'storage', kind: 'latest' },
+      { event: 'series', kind: 'series' }
+    ]
+  }
+
+  it('accepts a slowAt pointing at a declared stream', () => {
+    const problems = specProblems(
+      {
+        blocks: [
+          {
+            type: 'section',
+            slowTarget: 'storage',
+            slowAt: { kind: 'stream', event: 'storage', path: 't' },
+            blocks: []
+          }
+        ]
+      },
+      withStream
+    )
+    expect(problems).toEqual([])
+  })
+
+  it('reports a slowAt naming a stream the manifest never declared', () => {
+    const problems = specProblems(
+      {
+        blocks: [
+          {
+            type: 'section',
+            slowTarget: 'storage',
+            slowAt: { kind: 'stream', event: 'missing', path: 't' },
+            blocks: []
+          }
+        ]
+      },
+      withStream
+    )
+    expect(problems).toContain(
+      'blocks[0].slowAt: stream "missing" is not declared in manifest.streams'
+    )
+  })
+
+  it('does not require slowAt at all', () => {
+    const problems = specProblems(
+      { blocks: [{ type: 'section', slowTarget: 'storage', blocks: [] }] },
+      withStream
+    )
+    expect(problems).toEqual([])
+  })
+})

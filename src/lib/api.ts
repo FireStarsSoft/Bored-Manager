@@ -3,6 +3,7 @@ import type {
   AuthStatus,
   ConnectionConfig,
   ConnectionResult,
+  HelloPayload,
   HistoryPayload,
   HistoryPoint,
   HistoryStats,
@@ -20,13 +21,15 @@ import type {
   SystemSnapshot,
   TerminalInfo,
   TerminalPreset,
+  TerminalReplay,
   TopConsumersSnapshot,
   UpdateResult,
   UpdateRepoInfo,
   UpdateState,
   UserAccount
 } from '@shared/types'
-import type { ModuleCatalog, ModuleDescriptor, ModuleInstallState } from '@shared/modules'
+import type { SettingsPatch } from '@shared/app-settings'
+import type { ModuleCatalog, ModuleDescriptor, ModuleDocs, ModuleInstallState } from '@shared/modules'
 import type { ModuleSpecsEntry } from '@shared/module-ui'
 import { createWsApi } from './ws-api'
 import { wsClient } from './ws-client'
@@ -37,6 +40,8 @@ type Unsubscribe = () => void
 export interface AppInfo {
   platform: string
   version: string
+  /** Whether app:restart is a systemd Restart=on-failure, or a self-launched replacement. */
+  supervised: boolean
 }
 
 /** Settings as they were written, plus what the write could not do live. */
@@ -62,7 +67,6 @@ export interface Api {
     disconnect(machineId: string): Promise<OkResult>
     status(): Promise<MachineStatus[]>
     listSaved(): Promise<SavedConnection[]>
-    getCredentials(id: string): Promise<{ password?: string; sudoPassword?: string } | null>
     deleteSaved(id: string): Promise<SavedConnection[]>
     onLost(cb: (payload: { machineId: string }) => void): Unsubscribe
     onStatus(cb: (machines: MachineStatus[]) => void): Unsubscribe
@@ -75,11 +79,11 @@ export interface Api {
     onServices(cb: (s: ServicesSnapshot) => void): Unsubscribe
   }
   history: {
+    /** `to` is the server's own `Date.now()` at query time, not this browser's - see HelloPayload. */
     query(
       machineId: string,
       stream: HistoryStream,
-      fromMs: number,
-      toMs: number,
+      windowSec: number,
       maxPoints?: number
     ): Promise<HistoryPoint[]>
     stats(): Promise<HistoryStats>
@@ -110,19 +114,27 @@ export interface Api {
       customCommand?: string
     ): Promise<TerminalInfo | OkResult>
     list(): Promise<TerminalInfo[]>
-    buffer(id: string): Promise<string>
+    buffer(id: string): Promise<TerminalReplay>
     write(id: string, data: string): void
     resize(id: string, cols: number, rows: number): void
     dispose(id: string): Promise<void>
-    onData(cb: (p: { id: string; data: string }) => void): Unsubscribe
+    onData(cb: (p: { id: string; data: string; seq: number }) => void): Unsubscribe
     onExit(cb: (p: { id: string }) => void): Unsubscribe
   }
   settings: {
     get(): Promise<AppSettings>
     set(s: AppSettings): Promise<SavedSettings>
+    /**
+     * Change some settings without restating the rest. Preferred over `set`:
+     * the merge happens on the server against the document in force, so two
+     * browsers changing different things cannot undo each other.
+     */
+    patch(patch: SettingsPatch): Promise<SavedSettings>
     /** Starts a browser download of the settings file. */
     export(): void
     import(file: File): Promise<OkResult & { settings?: AppSettings }>
+    /** Every settings write, from any browser. */
+    onChanged(cb: (settings: AppSettings) => void): Unsubscribe
   }
   update: {
     state(): Promise<UpdateState>
@@ -132,11 +144,16 @@ export interface Api {
     checkFile(file: File): Promise<UpdateState>
     cancel(): Promise<UpdateState>
     apply(): Promise<OkResult>
+    /** Acknowledges the result pushed by onResult; stops it being sent again. */
     consumeResult(): Promise<UpdateResult | null>
     onState(cb: (s: UpdateState) => void): Unsubscribe
+    /** Sent on every socket that connects while the last update's result is unacknowledged. */
+    onResult(cb: (result: UpdateResult) => void): Unsubscribe
   }
   modules: {
     list(): Promise<ModuleDescriptor[]>
+    /** The module's own README/CHANGELOG, read on demand for the Details dialog. */
+    docs(id: string): Promise<ModuleDocs>
     /** What every enabled module's pages and widgets render from. */
     specs(): Promise<ModuleSpecsEntry[]>
     setEnabled(id: string, enabled: boolean): Promise<ModuleDescriptor[]>
@@ -150,6 +167,10 @@ export interface Api {
     install(confirmationToken: string): Promise<ModuleInstallState>
     uninstall(id: string): Promise<ModuleInstallState>
     cancel(): Promise<ModuleInstallState>
+    /** Retry the startup recovery of an interrupted install/uninstall. */
+    recover(): Promise<ModuleInstallState>
+    /** Give up on one interrupted operation so the rest can run again. */
+    discardTransaction(transactionId: string): Promise<ModuleInstallState>
     onInstallState(cb: (s: ModuleInstallState) => void): Unsubscribe
     onListChanged(cb: (list: ModuleDescriptor[]) => void): Unsubscribe
     /** The community catalog, cached server-side for 24h. */
@@ -158,6 +179,16 @@ export interface Api {
     catalogRefresh(): Promise<ModuleCatalog>
     /** Call a method a module's main half registered with `ctx.handle`. */
     invoke<T>(machineId: string, moduleId: string, method: string, args: unknown[]): Promise<T>
+    /**
+     * Start a "log" block's stream through the host so it is tracked per
+     * client: a second viewer of the same stream (same moduleId/stopMethod/
+     * args) attaches to the one already running instead of restarting it, and
+     * the host stops it for real only once every holder has released it (an
+     * explicit stop, or its socket closing).
+     */
+    logsStart(machineId: string, moduleId: string, startMethod: string, stopMethod: string, args: unknown[]): Promise<unknown>
+    /** Release this client's hold from logsStart, matched by moduleId/stopMethod/args. */
+    logsStop(machineId: string, moduleId: string, stopMethod: string, args: unknown[]): Promise<void>
     /** Subscribe to an event a module's main half emits with `ctx.emit`. */
     onEvent<T>(
       moduleId: string,
@@ -170,6 +201,8 @@ export interface Api {
     info(): Promise<AppInfo>
     /** Quits; the service manager or the launcher starts the server again. */
     restart(): Promise<void>
+    /** Fires once per socket, right as it opens - see HelloPayload. */
+    onHello(cb: (payload: HelloPayload) => void): () => void
   }
   /**
    * Logging in is HTTP, not RPC: the session cookie it sets is what the

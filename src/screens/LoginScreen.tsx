@@ -20,7 +20,10 @@ import { Label } from '@/components/ui/label'
 const LAST_USERNAME_KEY = 'bm.lastUsername'
 
 export function LoginScreen(): React.JSX.Element {
-  const boot = useApp((s) => s.boot)
+  // startSession, not boot: boot only opens the socket and loads the app, it
+  // never re-reads the auth status - so the store would still say this browser
+  // is signed out and App would keep showing this very form.
+  const startSession = useApp((s) => s.startSession)
   const locked = useApp((s) => s.auth?.locked === true)
 
   const [username, setUsername] = React.useState(
@@ -53,7 +56,7 @@ export function LoginScreen(): React.JSX.Element {
         return
       }
       localStorage.setItem(LAST_USERNAME_KEY, username.trim())
-      await boot()
+      await startSession()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {

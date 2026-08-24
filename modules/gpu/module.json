@@ -2,7 +2,7 @@
   "apiVersion": 2,
   "id": "gpu",
   "name": "GPU",
-  "version": "2.3.1",
+  "version": "2.3.6",
   "description": "Utilisation, VRAM, temperature and power charts for every GPU the machine reports, with power limit, persistence and clock controls plus an auto power cap that follows the GPUs the machine actually has.",
   "author": "Bored Manager",
   "minAppVersion": "0.0.1",
@@ -28,7 +28,7 @@
     "setPersistence",
     "lockClocks",
     "resetClocks",
-    "autoCapStatus",
+
     "autoCapSet",
     "autoCapClear",
     "autoCapConfigure",

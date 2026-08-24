@@ -9,7 +9,7 @@ import session, { type Store as SessionStore } from 'express-session'
 import FileStoreFactory from 'session-file-store'
 import { join } from 'path'
 import type { AppSettings } from '@shared/types'
-import { idleMs, requireSession } from './auth'
+import { idleMs, requireSession, SESSION_COOKIE } from './auth'
 import {
   PublicError,
   internalErrorDetail,
@@ -76,6 +76,13 @@ export function createSessionMiddleware(settings: AppSettings): {
   middleware: RequestHandler
   store: SessionStore
   sessions: SessionController
+  /**
+   * The idle timeout the store will actually enforce for a session that does
+   * not carry its own, in ms; 0 when nothing expires. Frozen here, because the
+   * store is built once and its `ttl` cannot be changed afterwards - while
+   * `auth.sessionIdle` can be, and is, at runtime.
+   */
+  sessionIdleMs: number
 } {
   const FileStore = FileStoreFactory(session)
   const ms = idleMs(settings.auth.sessionIdle)
@@ -90,7 +97,7 @@ export function createSessionMiddleware(settings: AppSettings): {
     logFn: () => {}
   })
   const middleware = session({
-    name: 'bm.sid',
+    name: SESSION_COOKIE,
     secret: ensureSecretKey().toString('hex'),
     resave: false,
     saveUninitialized: false,
@@ -106,7 +113,7 @@ export function createSessionMiddleware(settings: AppSettings): {
       maxAge: ms || undefined
     }
   })
-  return { middleware, store, sessions: new SessionController(store, sessionsDir) }
+  return { middleware, store, sessions: new SessionController(store, sessionsDir), sessionIdleMs: ms }
 }
 
 export interface HttpAppOptions {
@@ -125,6 +132,8 @@ export function createHttpApp(
   session: RequestHandler
   sessionStore: SessionStore
   sessions: SessionController
+  /** See createSessionMiddleware: the deadline this process's store enforces. */
+  sessionIdleMs: number
 } {
   const app = express()
   const api: HttpApi = Router()
@@ -133,7 +142,8 @@ export function createHttpApp(
   const {
     middleware: sessionMiddleware,
     store: sessionStore,
-    sessions
+    sessions,
+    sessionIdleMs
   } = createSessionMiddleware(initialSettings)
   const rendererDir = join(appRoot, 'out', 'renderer')
   const indexFile = join(rendererDir, 'index.html')
@@ -154,13 +164,34 @@ export function createHttpApp(
   app.use('/api', (_req, res) => {
     res.status(404).json({ ok: false, code: 'NOT_FOUND', error: 'API route not found' })
   })
-  app.use(express.static(rendererDir))
+  // Vite names everything under assets/ by content hash, so a build never
+  // reuses a stale one - safe to tell every cache in between to keep it for a
+  // year and never even ask again. index.html carries none of that (it is
+  // what points at the current hashes), so it and any other unhashed file
+  // here get the opposite: no-store, so a reload always sees the latest.
+  app.use(
+    '/assets',
+    express.static(join(rendererDir, 'assets'), {
+      index: false,
+      immutable: true,
+      maxAge: '1y'
+    })
+  )
+  app.use(
+    express.static(rendererDir, {
+      index: false,
+      setHeaders: (res, path) => {
+        if (path === indexFile) res.setHeader('Cache-Control', 'no-store')
+      }
+    })
+  )
 
   // Everything that is not /api/ is the SPA - served whether or not anyone is
   // logged in, because the login form is part of it. Anything under /api/ that
   // no route claimed has to keep returning 404 instead of quietly serving
   // index.html.
   app.get(/^\/(?!api(?:\/|$)).*/, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
     res.sendFile(indexFile, (err) => {
       if (err && !res.headersSent) {
         res.status(500).type('text/plain').send('the renderer has not been built yet')
@@ -195,5 +226,5 @@ export function createHttpApp(
   }
   app.use(errors)
 
-  return { app, api, session: sessionMiddleware, sessionStore, sessions }
+  return { app, api, session: sessionMiddleware, sessionStore, sessions, sessionIdleMs }
 }

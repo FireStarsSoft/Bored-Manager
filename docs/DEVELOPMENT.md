@@ -27,14 +27,15 @@ Open the URL Vite prints (typically `http://localhost:5173`). The same `/api` an
 | `npm run dev` | Vite renderer, hot reload |
 | `npm run build` | production bundle: `out/renderer/` + `out/server/index.mjs` (runs `licenses.mjs` first) |
 | `npm run start` | `node out/server/index.mjs` |
-| `npm run typecheck` | `tsc --noEmit` for server, renderer, and tests (`tsconfig.test.json`); **includes module `main/`** except BMC/OpenWRT (those stay on `modules:compile`) |
-| `npm test` | Vitest unit + integration, then the RPC protocol contract |
+| `npm run typecheck` | `tsc --noEmit` for server, renderer, and tests (`tsconfig.test.json`); **includes every module's `main/`** |
+| `npm test` | Vitest unit + integration, then the protocol contract: every RPC, send, push and `/api` route has to line up between `server/`, `src/lib/ws-api.ts` **and** the channel tables in [ARCHITECTURE.md](ARCHITECTURE.md) |
+| | Three of those tests are sweeps rather than cases, and each fails on something *new* rather than something broken: every block type in `BlockRenderer` has to be rendered by `every-block-type.test.tsx`, every module in the lock has to be listed in `spec-contract.test.ts` (which activates it and checks that every method its specs call is one its `main/` registered), and every installer check id has to appear in [MODULE-RULESET.md](MODULE-RULESET.md) |
 | `npm run check` | typecheck then `npm test` |
 | `npm run modules:lock` | regenerate `modules/modules.lock.json` |
 | `npm run modules:verify` | fail if the lock is out of date |
 | `npm run modules:pack -- <id-or-path>` | zip one module for distribution |
 | `./run.sh` | production start: build if sources are newer, then exec the server |
-| `./bored-manager start\|stop\|status\|unlock` | the installed-app launcher |
+| `./bored-manager start\|stop\|status\|unlock\|update\|uninstall` | the installed-app launcher |
 
 `BM_DEV=1` blocks installing an in-app **app** update (the folder is about to move). Putting a module folder in `modules/` and using Settings → Reload (or restarting `dev:server`) is how you iterate on one.
 
@@ -45,6 +46,7 @@ server/              Express + WebSocket RPC
   index.ts           listen, /ws, unlock, signals
   http.ts            static SPA, session, /api
   rpc.ts             the four frames, per-socket state
+  ws-upgrade.ts      the /ws gate: shutting down, Host, path, origin, session
   ipc.ts             service instances, registerRpc, applyPollers
   connection.ts      the executor (local shell / SSH)
   auth.ts            login, lockout, session gate
@@ -53,16 +55,21 @@ server/              Express + WebSocket RPC
   services/          the app's own collectors and services
 shared/              used by the server AND by modules
   types.ts           data types, settings schema, defaults
+  app-settings.ts    reading a settings document back: validation, clamps, migration
   modules.ts         module manifest + runtime contract
   module-ui.ts       UI spec: Block, DataSource, specProblems()
+  check.ts           the check-then-confirm token: one use, ten minutes, bound to what was checked
   shell.ts           splitSections, shQuote, PHYSICAL_DISK
   ss.ts              the ss command and its parser
+  rpc.ts             the four frame shapes and their limits
+  validation.ts      the runtime guards both halves use
+  cache.ts           TtlCache, for anything read more often than it changes
 src/                 renderer
   screens/           Login, Connect, Dashboard
   tabs/              Overview, Packages, Terminals, Settings
   modules/           BlockRenderer, binding, action-runner, blocks/*
   components/        StatCard, SectionCard, charts, ui/, ...
-  lib/               api, ws-api, modules, module-bus, module-registry, history, utils
+  lib/               api, ws-api, ws-client, modules, module-bus, module-registry, history, clock (the server's own time base), visibility, utils
   state/store.ts     Zustand
 modules/<id>/        one module (module.json, main/, ui/, README, CHANGELOG)
 registry/            community catalog (modules.json)
@@ -154,6 +161,8 @@ npm test
 npm run build
 ```
 
-CI on `main` and pull requests runs those three, then `modules:verify`, `modules:specs` and `modules:compile`.
+CI on `main` and pull requests runs those three, then `modules:verify`, `modules:specs` and `modules:compile`, then `scripts/package.sh --check` (would a release archive be complete, and is the committed module lock current?) and `scripts/verify-lifecycle.sh`. A second job packages the zip and installs from it with `install.sh --repair --no-service`.
+
+`modules:specs` and `modules:compile` also cover `docs/examples/hello`, and its `main/` is part of `tsconfig.node.json` - the example the docs tell people to copy is held to the same rules as a built-in module.
 
 If you touched `modules/`, also `npm run modules:lock` and commit the lock file with the change. Then run it against a real target and check the specific thing you changed. [MAINTENANCE.md](MAINTENANCE.md) has the full release checklist.

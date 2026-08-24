@@ -9,9 +9,13 @@ import { isRecord } from './validation'
 
 /**
  * How a raw value is printed. Maps 1-1 to formatBytes/Rate/Pct/Temp/Duration in
- * src/lib/utils.ts. Two are odd ones out: `duration`'s raw value is an
+ * src/lib/utils.ts. Three are odd ones out: `duration`'s raw value is an
  * absolute `startedAt`-style ms timestamp, not an elapsed amount - a block
- * cannot compute `Date.now() - value` itself, so the formatter does it; and
+ * cannot compute `Date.now() - value` itself, so the formatter does it;
+ * `time`/`datetime` are the same idea for a clock reading rather than an
+ * elapsed amount - a module should always emit the raw epoch ms and let one
+ * of these two format it, never pre-format a timestamp into a string itself
+ * (that bakes in the server's own locale/timezone, not the viewer's); and
  * `badges` does not produce text at all, so it is only useful where a block
  * renders cells rather than a single string (table, list, keyValue).
  */
@@ -23,6 +27,8 @@ export type ValueFormat =
   | 'number'
   | 'text'
   | 'duration'
+  | 'time'
+  | 'datetime'
   | 'badges'
 
 /** The value behind a `badges`-formatted cell: chips, each with an optional colour. */
@@ -63,8 +69,11 @@ export const FORM_COLOR_SWATCHES: readonly string[] = [
  *   `intervalKey`'s configured speed while the block is visible; omit
  *   `intervalKey` to call it once on mount/visible.
  * - `history`: reads a downsampled series back from the metrics history on
- *   disk (src/lib/history.ts), for a chart window longer than the live buffer.
- *   Limited to the module's own streams and the app's - see checkSource.
+ *   disk (src/lib/history.ts). `liveEvent` names the module's own `series`
+ *   stream that feeds the tail between refetches - it defaults to the
+ *   module's one declared `series` stream, so it is only needed when a
+ *   module has more than one. Limited to the module's own streams and the
+ *   app's - see checkSource.
  * - `core`: one of the app's own streams - system metrics, top consumers, or
  *   (Phase 5) the services tracker - rather than anything the module itself emits.
  *
@@ -75,7 +84,7 @@ export const FORM_COLOR_SWATCHES: readonly string[] = [
 export type DataSource =
   | { kind: 'stream'; event: string; path?: string }
   | { kind: 'invoke'; method: string; args?: unknown[]; intervalKey?: string; path?: string }
-  | { kind: 'history'; stream: string; keys: string[] }
+  | { kind: 'history'; stream: string; keys: string[]; liveEvent?: string }
   | { kind: 'core'; stream: 'system' | 'top' | 'services'; path?: string }
 
 export interface ActionPrompt {
@@ -109,6 +118,8 @@ export interface SectionBlock {
   columns?: number
   /** Shows an IntervalBadge and a manual-refresh button wired to `metrics:refreshSlow`. */
   slowTarget?: string
+  /** Resolved and shown as the age label next to `slowTarget`, instead of the button's own last-run bookkeeping. */
+  slowAt?: DataSource
   blocks: Block[]
 }
 
@@ -403,6 +414,17 @@ export interface FormField {
   initial?: string | number | boolean
   /** Scope key (a table row's field) to start from, which wins over `initial`. */
   initialFromScope?: string
+  /**
+   * A source (usually the module's own stream) the field starts from, so a
+   * form that edits a setting opens showing what is saved instead of the
+   * spec's default - "Save" then means "change this", not "reset everything
+   * I am not looking at".
+   *
+   * Read once, from the first value the source produces; after that the field
+   * belongs to whoever is typing in it, so later ticks do not move the cursor
+   * out from under them. `initialFromScope` (an open row) still wins over it.
+   */
+  initialFrom?: DataSource
 }
 
 export interface FormBlock {
@@ -456,7 +478,16 @@ export interface StatusCardsBlock {
   subtitleKey?: string
   /** A collapsible line under the title, for what the module knows about this item. */
   note?: { key: string; label?: string; startOpen?: boolean }
-  /** The chips inside the card. `key` is an array of `{ label, status, pinned? }`. */
+  /**
+   * The chips inside the card. `key` is an array of `{ label, status, pinned? }`.
+   *
+   * A chip whose entry carries `formatKey` (default `'format'`) renders
+   * differently: `labelKey` becomes a static prefix (may be empty) and the
+   * raw value at `valueKey` (default `'value'`) is formatted through it, so
+   * e.g. `{ label: 'seen', value: 1712345678000, format: 'time' }` reads
+   * "seen 14:32:10" in the viewer's own locale instead of a module baking a
+   * server-locale string into `label` itself.
+   */
   items: {
     key: string
     /** Chip rows shown before the expand arrow; default 2. */
@@ -464,6 +495,10 @@ export interface StatusCardsBlock {
     labelKey?: string
     statusKey?: string
     pinnedKey?: string
+    /** Field holding a `ValueFormat`, when this chip's label is a formatted value rather than plain text. */
+    formatKey?: string
+    /** Field holding the raw value to format, read only when `formatKey` resolves to a format. */
+    valueKey?: string
     /** Adds a "pinned only" switch to the toolbar, filtering chips by `pinnedKey`. */
     pinnedFilterLabel?: string
     emptyText?: string
@@ -528,6 +563,15 @@ export interface ModuleSpecsEntry {
   manifest: ModuleManifest
   pages: Record<string, PageSpec>
   widgets: Record<string, WidgetSpec>
+  /**
+   * Present for a declared page whose spec failed to load (no file, invalid
+   * JSON, or `specProblems` findings) - so the id is not silently missing from
+   * `pages` for no visible reason. Keyed by page id, value is a human-readable
+   * reason.
+   */
+  pageProblems: Record<string, string>
+  /** Same as `pageProblems`, for declared widgets missing from `widgets`. */
+  widgetProblems: Record<string, string>
 }
 
 const BLOCK_TYPES = new Set<Block['type']>([
@@ -584,6 +628,8 @@ const VALUE_FORMATS = new Set<ValueFormat>([
   'number',
   'text',
   'duration',
+  'time',
+  'datetime',
   'badges'
 ])
 
@@ -642,14 +688,15 @@ function checkOptionalFiniteNumber(
   problems: string[],
   where: string,
   value: unknown,
-  options: { min?: number; integer?: boolean } = {}
+  options: { min?: number; max?: number; integer?: boolean } = {}
 ): void {
   if (value == null) return
   if (
     typeof value !== 'number' ||
     !Number.isFinite(value) ||
     (options.integer === true && !Number.isInteger(value)) ||
-    (options.min != null && value < options.min)
+    (options.min != null && value < options.min) ||
+    (options.max != null && value > options.max)
   ) {
     problems.push(`${where} is not a valid number`)
   }
@@ -738,6 +785,15 @@ function checkSource(problems: string[], where: string, source: unknown, manifes
         )
       }
       checkStringArray(problems, `${where}.keys`, s['keys'], { required: true, nonEmpty: true })
+      const liveEvent = s['liveEvent']
+      if (liveEvent != null) {
+        const decl = streams.filter(isRecord).find((x) => x['event'] === liveEvent)
+        if (!decl) {
+          problems.push(`${where}.liveEvent: stream "${String(liveEvent)}" is not declared in manifest.streams`)
+        } else if (decl['kind'] !== 'series') {
+          problems.push(`${where}.liveEvent: stream "${String(liveEvent)}" is not a "series" stream`)
+        }
+      }
       break
     }
     case 'core': {
@@ -828,6 +884,7 @@ function checkFields(problems: string[], where: string, fields: unknown, manifes
     checkOptionalString(problems, `${at}.placeholder`, f['placeholder'])
     checkOptionalString(problems, `${at}.help`, f['help'])
     checkOptionalString(problems, `${at}.initialFromScope`, f['initialFromScope'])
+    if (f['initialFrom'] != null) checkSource(problems, `${at}.initialFrom`, f['initialFrom'], manifest)
     const initial = f['initial']
     if (
       initial != null &&
@@ -876,8 +933,10 @@ function checkBlock(problems: string[], where: string, block: unknown, manifest:
       checkObjectArray(problems, `${where}.blocks`, b['blocks'], { required: true })
       checkOptionalString(problems, `${where}.title`, b['title'])
       checkOptionalString(problems, `${where}.slowTarget`, b['slowTarget'])
+      if (b['slowAt'] != null) checkSource(problems, `${where}.slowAt`, b['slowAt'], manifest)
       checkOptionalFiniteNumber(problems, `${where}.columns`, b['columns'], {
         min: 1,
+        max: 4,
         integer: true
       })
       break
@@ -1099,6 +1158,7 @@ function checkBlock(problems: string[], where: string, block: unknown, manifest:
     case 'table': {
       checkSource(problems, `${where}.source`, b['source'], manifest)
       const columns = b['columns']
+      const columnKeys = new Set<string>()
       if (
         checkObjectArray(problems, `${where}.columns`, columns, {
           required: true,
@@ -1112,6 +1172,7 @@ function checkBlock(problems: string[], where: string, block: unknown, manifest:
             continue
           }
           checkRequiredString(problems, `${at}.key`, column['key'])
+          if (typeof column['key'] === 'string' && column['key']) columnKeys.add(column['key'])
           checkRequiredString(problems, `${at}.label`, column['label'])
           checkFormat(problems, at, column['format'])
           if (column['align'] != null && column['align'] !== 'left' && column['align'] !== 'right') {
@@ -1150,6 +1211,38 @@ function checkBlock(problems: string[], where: string, block: unknown, manifest:
           checkOptionalString(problems, `${at}.parentIdKey`, mode['parentIdKey'])
         }
       }
+      // Skip this cross-check entirely when the columns array itself was
+      // invalid/empty - that is already its own problem, and flagging every
+      // reference below on top of it would just be noise.
+      if (columnKeys.size > 0) {
+        const filterKeys = b['filterKeys']
+        if (Array.isArray(filterKeys)) {
+          for (const key of filterKeys) {
+            if (typeof key === 'string' && !columnKeys.has(key)) {
+              problems.push(`${where}.filterKeys: "${key}" is not one of columns[].key`)
+            }
+          }
+        }
+        if (isRecord(sortDefault) && typeof sortDefault['key'] === 'string' && !columnKeys.has(sortDefault['key'])) {
+          problems.push(`${where}.sortDefault.key: "${sortDefault['key']}" is not one of columns[].key`)
+        }
+        if (Array.isArray(groupModes)) {
+          for (const [index, mode] of groupModes.entries()) {
+            // A mode with parentIdKey builds a tree (table-logic.ts's buildTree):
+            // `key` there names each row's own parent-reference field, matched
+            // against another row's parentIdKey - the same "id, not necessarily
+            // displayed" role as parentIdKey itself, not "group by this column".
+            if (
+              isRecord(mode) &&
+              !mode['parentIdKey'] &&
+              typeof mode['key'] === 'string' &&
+              !columnKeys.has(mode['key'])
+            ) {
+              problems.push(`${where}.groupModes[${index}].key: "${mode['key']}" is not one of columns[].key`)
+            }
+          }
+        }
+      }
       const rowActions = b['rowActions']
       if (checkObjectArray(problems, `${where}.rowActions`, rowActions)) {
         for (const [i, action] of rowActions.entries()) {
@@ -1159,7 +1252,16 @@ function checkBlock(problems: string[], where: string, block: unknown, manifest:
       const bulkActions = b['bulkActions']
       if (checkObjectArray(problems, `${where}.bulkActions`, bulkActions)) {
         for (const [i, action] of bulkActions.entries()) {
-          checkAction(problems, `${where}.bulkActions[${i}]`, action, manifest)
+          const at = `${where}.bulkActions[${i}]`
+          checkAction(problems, at, action, manifest)
+          // A bulk action runs on the whole selection, so there is no row to
+          // read from. Silently dropping the key would leave the module
+          // reading its arguments off by one, so say so instead.
+          pushIf(
+            problems,
+            isRecord(action) && action['argsFromRow'] != null,
+            `${at}.argsFromRow is not allowed on a bulk action: it acts on the selection, not on one row`
+          )
         }
       }
       checkObjectArray(problems, `${where}.rowDetail`, b['rowDetail'])
@@ -1202,6 +1304,8 @@ function checkBlock(problems: string[], where: string, block: unknown, manifest:
           'labelKey',
           'statusKey',
           'pinnedKey',
+          'formatKey',
+          'valueKey',
           'pinnedFilterLabel',
           'emptyText'
         ] as const) {
@@ -1312,6 +1416,46 @@ function checkBlock(problems: string[], where: string, block: unknown, manifest:
       break
     }
   }
+}
+
+/**
+ * Which of a module's streams one page or widget actually reads.
+ *
+ * A surface being open is not the same as every one of a module's collectors
+ * being wanted: the Disk module's Overview card and its File systems page read
+ * only the slow `storage` stream, while the per-process I/O sweep that feeds
+ * `snapshot` costs a walk of `/proc` on the target every couple of seconds.
+ * The host answers `ctx.streamActive` from this, so a module can gate that
+ * collector on somebody actually looking at what it produces.
+ *
+ * A `log` block's `event` is deliberately not counted. Those streams are not
+ * poller-fed: the block starts and stops them itself through
+ * `module:logs:start` / `module:logs:stop`, which is ref-counted per client,
+ * so a module has no reason to ask about them here.
+ */
+export function specStreamEvents(spec: unknown): Set<string> {
+  const events = new Set<string>()
+  const pending: unknown[] = [spec]
+  const seen = new Set<object>()
+  while (pending.length > 0) {
+    const next = pending.pop()
+    if (typeof next !== 'object' || next === null) continue
+    if (seen.has(next)) continue
+    seen.add(next)
+    if (!Array.isArray(next)) {
+      const record = next as Record<string, unknown>
+      if (record['kind'] === 'stream' && typeof record['event'] === 'string') {
+        events.add(record['event'])
+      }
+      // A history source reads the archive, but its tail between refetches is
+      // a live stream like any other.
+      if (record['kind'] === 'history' && typeof record['liveEvent'] === 'string') {
+        events.add(record['liveEvent'])
+      }
+    }
+    for (const value of Array.isArray(next) ? next : Object.values(next)) pending.push(value)
+  }
+  return events
 }
 
 /** True when any string value anywhere in `value` contains a URL - the no-CDN rule (T7.1). */

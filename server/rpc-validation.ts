@@ -28,8 +28,14 @@ const PACKAGE_ACTIONS = new Set<PkgAction>([
 ])
 const PACKAGE_TARGET_ACTIONS = new Set<PkgAction>(['upgrade', 'install', 'remove', 'purge'])
 const PACKAGE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9+._:@-]*$/
-const TERMINAL_ID_PATTERN = /^term-[1-9]\d{0,15}$/
-const MAX_DATE_MS = 8_640_000_000_000_000
+/**
+ * `term-<hex>`. The hex half is random rather than a counter: a terminal id
+ * is a capability (whoever names it can write to that shell), and a
+ * sequential id is trivially guessable by anyone who has ever seen one.
+ * The counter form is still accepted so ids handed out before an update, and
+ * the ones the tests use, keep working.
+ */
+const TERMINAL_ID_PATTERN = /^term-(?:[1-9]\d{0,15}|[0-9a-f]{8,64})$/
 const MAX_HISTORY_RANGE_MS = 366 * 24 * 60 * 60 * 1000
 
 function invalid(message: string): never {
@@ -127,33 +133,30 @@ export function validateMachineId(value: unknown): string {
   return id
 }
 
+/**
+ * `windowSec`, not an absolute `fromMs`/`toMs`: the browser's clock never
+ * used to enter into which samples came back, but a client-computed `toMs`
+ * did exactly that. `to` is this server's own `Date.now()`, matching the
+ * timestamps already stamped on every sample it stores.
+ */
 export function validateHistoryQuery(
   stream: unknown,
-  fromMs: unknown,
-  toMs: unknown,
+  windowSec: unknown,
   maxPoints: unknown
 ): [HistoryStream, number, number, number] {
   if (typeof stream !== 'string' || !HISTORY_STREAM_PATTERN.test(stream)) {
     invalid('history stream is invalid')
   }
-  if (
-    !isFiniteNumber(fromMs) ||
-    !isFiniteNumber(toMs) ||
-    fromMs < 0 ||
-    toMs < 0 ||
-    fromMs > MAX_DATE_MS ||
-    toMs > MAX_DATE_MS
-  ) {
-    invalid('history range must contain finite timestamps')
-  }
-  if (toMs < fromMs || toMs - fromMs > MAX_HISTORY_RANGE_MS) {
-    invalid('history range is invalid or too large')
+  if (!isFiniteNumber(windowSec) || windowSec <= 0 || windowSec * 1000 > MAX_HISTORY_RANGE_MS) {
+    invalid('history window is invalid or too large')
   }
   let points = 600
   if (maxPoints !== undefined) {
     if (!isFiniteNumber(maxPoints)) invalid('maxPoints must be finite')
     points = Math.min(2_000, Math.max(1, Math.trunc(maxPoints)))
   }
+  const toMs = Date.now()
+  const fromMs = toMs - windowSec * 1000
   return [stream, fromMs, toMs, points]
 }
 
@@ -224,6 +227,17 @@ export function validateModuleId(value: unknown): string {
   return value as string
 }
 
+/**
+ * A module transaction id: the 32 hex characters the installer names its
+ * journal after. Never built from user input, so anything else is a client
+ * that made it up - and it ends up in a path, so it is checked, not trimmed.
+ */
+export function validateTransactionId(value: unknown): string {
+  const text = boundedString(value, 'transaction id', 64, { allowEmpty: false, trim: true })
+  if (!/^[0-9a-f]{32}$/.test(text)) invalid('transaction id is invalid')
+  return text
+}
+
 export function validateBoolean(value: unknown, label: string): boolean {
   if (typeof value !== 'boolean') invalid(`${label} must be boolean`)
   return value
@@ -284,6 +298,22 @@ export function validateUserPasswordInput(
 export function validateEnabledInput(value: unknown): boolean {
   if (!isRecord(value)) invalid('enabled input must be an object')
   return validateBoolean(value['enabled'], 'enabled')
+}
+
+/**
+ * A partial settings write. The shape is only checked loosely here - it is
+ * merged onto the settings in force and the result goes through the full
+ * document validation, so anything a patch could smuggle in is caught there.
+ * What this does rule out is a payload that is not an object at all, and one
+ * large enough to be worth refusing before it is merged.
+ */
+export function validateSettingsPatch(value: unknown): Record<string, unknown> {
+  if (!isRecord(value)) invalid('settings patch must be an object')
+  if (Object.keys(value).length > 64) invalid('settings patch has too many fields')
+  if ('settingsVersion' in value && value['settingsVersion'] !== SETTINGS_VERSION) {
+    invalid(`settings payload must use version ${SETTINGS_VERSION}`)
+  }
+  return value
 }
 
 export function validateCurrentSettingsEnvelope(value: unknown): Record<string, unknown> {

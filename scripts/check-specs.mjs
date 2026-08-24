@@ -5,25 +5,38 @@
 //
 // Usage: npx tsx scripts/check-specs.mjs   (tsx, because the validator is TS)
 import { existsSync, readFileSync, readdirSync } from 'fs'
-import { dirname, join, resolve } from 'path'
+import { dirname, join, relative, resolve, sep } from 'path'
 import { fileURLToPath } from 'url'
 import { specProblems } from '../shared/module-ui.ts'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
+// The nine built-ins plus the worked example under docs/examples: that folder is
+// what MODULES.md tells people to copy, so it has to pass the same validator -
+// a broken example is a broken module in everyone's first attempt.
+function moduleFolders() {
+  const folders = []
+  for (const root of [join(repoRoot, 'modules'), join(repoRoot, 'docs', 'examples')]) {
+    if (!existsSync(root)) continue
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const dir = join(root, entry.name)
+      if (existsSync(join(dir, 'module.json'))) folders.push(dir)
+    }
+  }
+  return folders
+}
+
 let failed = 0
-for (const entry of readdirSync(join(repoRoot, 'modules'), { withFileTypes: true })) {
-  if (!entry.isDirectory()) continue
-  const dir = join(repoRoot, 'modules', entry.name)
-  const manifestPath = join(dir, 'module.json')
-  if (!existsSync(manifestPath)) continue
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+for (const dir of moduleFolders()) {
+  const label = relative(repoRoot, dir).split(sep).join('/')
+  const manifest = JSON.parse(readFileSync(join(dir, 'module.json'), 'utf8'))
   for (const kind of ['pages', 'widgets']) {
     const specDir = join(dir, 'ui', kind)
     if (!existsSync(specDir)) continue
     for (const file of readdirSync(specDir)) {
       if (!file.endsWith('.json')) continue
-      const where = `${entry.name}/ui/${kind}/${file}`
+      const where = `${label}/ui/${kind}/${file}`
       let spec
       try {
         spec = JSON.parse(readFileSync(join(specDir, file), 'utf8'))

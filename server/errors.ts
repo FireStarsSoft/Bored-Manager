@@ -11,6 +11,8 @@ export const PUBLIC_ERROR_CODES = {
   conflict: 'CONFLICT',
   unauthorized: 'UNAUTHORIZED',
   shuttingDown: 'SERVER_SHUTTING_DOWN',
+  /** The handler is still running; the client was answered without it. */
+  timeout: 'TIMEOUT',
   internal: 'INTERNAL_ERROR'
 } as const
 

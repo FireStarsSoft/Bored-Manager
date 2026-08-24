@@ -1,3 +1,6 @@
+import { internalErrorDetail } from './errors'
+import { log } from './log'
+
 /**
  * Central registry of everything the app spawns during a session
  * (pollers, terminals, log streams, watchers, SSH channels).
@@ -21,7 +24,7 @@ export class SessionRegistry {
 
   constructor(
     private readonly logger: (message: string, error?: unknown) => void = (message, error) =>
-      console.error(message, error ?? '')
+      log(error === undefined ? message : `${message}: ${internalErrorDetail(error)}`)
   ) {}
 
   register(name: string, dispose: () => void | Promise<void>): string {

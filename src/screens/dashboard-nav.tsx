@@ -11,10 +11,11 @@ import {
   X
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import type { HostKeyChallenge } from '@shared/types'
 import { useApp, type SessionMachine } from '@/state/store'
+import { machineEndpoint, machineLabel } from '@/lib/machine-format'
 import { modulePageTab, type SidebarEntry } from '@/lib/module-registry'
-import { cn, errorMessage } from '@/lib/utils'
+import { useReconnectSessionMachine } from '@/lib/session-reconnect'
+import { cn } from '@/lib/utils'
 import { AddMachineDialog } from '@/components/add-machine-dialog'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -143,41 +144,15 @@ function ModuleNavItem({
   )
 }
 
-interface MachineSummary {
-  machineId: string
-  mode?: 'local' | 'ssh'
-  label?: string
-  host?: string
-  port?: number
-  username?: string
-}
-
-function machineLabel(machine: MachineSummary): string {
-  const label = machine.label?.trim()
-  if (label) return label
-  if (machine.mode === 'local') return 'Local machine'
-  if (machine.host) return machine.username ? `${machine.username}@${machine.host}` : machine.host
-  return machine.machineId
-}
-
-function machineEndpoint(machine: MachineSummary): string {
-  if (machine.mode === 'local') return machine.host ?? 'Local machine'
-  if (!machine.host) return 'SSH machine'
-  const host = machine.username ? `${machine.username}@${machine.host}` : machine.host
-  return machine.port ? `${host}:${machine.port}` : host
-}
-
 function MachineSwitcher({ collapsed }: { collapsed: boolean }): React.JSX.Element {
   const machines = useApp((s) => s.machines)
   const activeMachineId = useApp((s) => s.activeMachineId)
   const sessionMachines = useApp((s) => s.sessionMachines)
   const connecting = useApp((s) => s.connecting)
   const serverUp = useApp((s) => s.server === 'open')
-  const connect = useApp((s) => s.connect)
-  const reconnect = useApp((s) => s.reconnect)
   const disconnect = useApp((s) => s.disconnect)
   const setActiveMachine = useApp((s) => s.setActiveMachine)
-  const showNotice = useApp((s) => s.showNotice)
+  const noticeError = useApp((s) => s.noticeError)
 
   const connectedMachines = React.useMemo(
     () => machines.filter((machine) => machine.connected),
@@ -197,10 +172,6 @@ function MachineSwitcher({ collapsed }: { collapsed: boolean }): React.JSX.Eleme
 
   const [addMachineOpen, setAddMachineOpen] = React.useState(false)
   const [initialMachine, setInitialMachine] = React.useState<SessionMachine | undefined>()
-  const [pendingHostKey, setPendingHostKey] = React.useState<{
-    machine: SessionMachine
-    challenge: HostKeyChallenge
-  } | null>(null)
 
   const openMachineDialog = (machine?: SessionMachine): void => {
     setInitialMachine(machine)
@@ -214,44 +185,18 @@ function MachineSwitcher({ collapsed }: { collapsed: boolean }): React.JSX.Eleme
 
   const activateMachine = (machineId: string): void => {
     if (machineId === activeMachineId) return
-    void setActiveMachine(machineId).catch((err) => showNotice('error', errorMessage(err)))
+    void setActiveMachine(machineId).catch(noticeError)
   }
 
   const disconnectMachine = (machineId: string): void => {
-    void disconnect(machineId).catch((err) => showNotice('error', errorMessage(err)))
+    void disconnect(machineId).catch(noticeError)
   }
 
-  const reconnectSessionMachine = async (
-    machine: SessionMachine,
-    confirmedHostKey?: HostKeyChallenge
-  ): Promise<void> => {
-    if (machine.mode === 'ssh' && !machine.savedId) {
-      openMachineDialog(machine)
-      return
-    }
-
-    try {
-      const result = machine.savedId
-        ? await reconnect(
-            machine.savedId,
-            confirmedHostKey
-              ? {
-                  fingerprint: confirmedHostKey.fingerprint,
-                  token: confirmedHostKey.token
-                }
-              : undefined
-          )
-        : await connect({ mode: 'local' })
-
-      if (result.hostKey) {
-        setPendingHostKey({ machine, challenge: result.hostKey })
-        return
-      }
-      if (result.needsCredentials) openMachineDialog(machine)
-    } catch (err) {
-      showNotice('error', errorMessage(err))
-    }
-  }
+  const {
+    pending: pendingHostKey,
+    clearPending: clearPendingHostKey,
+    reconnect: reconnectSessionMachine
+  } = useReconnectSessionMachine(openMachineDialog)
 
   const activeSubtitle = activeMachine
     ? [
@@ -417,7 +362,7 @@ function MachineSwitcher({ collapsed }: { collapsed: boolean }): React.JSX.Eleme
 
       <ConfirmDialog
         open={challenge != null}
-        onOpenChange={(open) => !open && setPendingHostKey(null)}
+        onOpenChange={(open) => !open && clearPendingHostKey()}
         title={challenge?.kind === 'changed' ? 'SSH host key changed' : 'Unknown SSH host key'}
         confirmLabel="Trust this host"
         destructive={challenge?.kind === 'changed'}
@@ -438,7 +383,7 @@ function MachineSwitcher({ collapsed }: { collapsed: boolean }): React.JSX.Eleme
         }
         onConfirm={() => {
           const pending = pendingHostKey
-          setPendingHostKey(null)
+          clearPendingHostKey()
           if (pending) void reconnectSessionMachine(pending.machine, pending.challenge)
         }}
       />

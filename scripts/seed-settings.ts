@@ -5,8 +5,8 @@
 // Usage (from the app folder, after npm install):
 //   npx tsx scripts/seed-settings.ts --file data/user-settings/settings.json
 //   npx tsx scripts/seed-settings.ts --file … --port 9090 --host 127.0.0.1 --port-set
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { writeAtomicPrivateJson } from '../server/services/private-file'
 import { normalizeAppSettings } from '../shared/app-settings'
 import { DEFAULT_SETTINGS, SETTINGS_VERSION, type AppSettings } from '../shared/types'
 import { isFiniteNumber, isRecord } from '../shared/validation'
@@ -109,14 +109,6 @@ export function seedSettingsDocument(raw: unknown, options: SeedOptions = {}): S
   return { action: 'kept', settings: raw }
 }
 
-function chmodQuiet(file: string, mode: number): void {
-  try {
-    chmodSync(file, mode)
-  } catch {
-    // Windows and some mounts do not implement POSIX modes.
-  }
-}
-
 export function seedSettingsFile(file: string, options: SeedOptions = {}): SeedResult {
   if (!existsSync(file)) {
     const { action, settings } = seedSettingsDocument(null, options)
@@ -145,11 +137,20 @@ export function seedSettingsFile(file: string, options: SeedOptions = {}): SeedR
   return { action, settings }
 }
 
+/**
+ * The same durable write the server itself uses, rather than a plain
+ * writeFileSync: this runs from install.sh and update.sh, where a power cut
+ * or a killed install leaves a half-written settings.json that the server
+ * then refuses to boot from. writeAtomicPrivateJson renames a completed
+ * temporary file into place and leaves the `.bak` copy the server recovers
+ * from, and it owns the 0700/0600 modes this file used to set by hand.
+ *
+ * Imported from server/ on purpose: private-file.ts depends on nothing but
+ * node builtins, so the seeder stays runnable with `npx tsx` before anything
+ * has been built.
+ */
 function writeSettingsFile(file: string, settings: AppSettings | Record<string, unknown>): void {
-  mkdirSync(dirname(file), { recursive: true })
-  chmodQuiet(dirname(file), 0o700)
-  writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`, 'utf8')
-  chmodQuiet(file, 0o600)
+  writeAtomicPrivateJson(file, settings)
 }
 
 interface CliOptions extends SeedOptions {

@@ -233,6 +233,10 @@ export class NetTunablesService {
       const raw = values[key]
       const asText = typeof raw === 'string' ? raw.trim() : raw == null ? '' : String(raw)
       if (!asText) continue
+      if (state.current[key] === undefined) {
+        findings.push({ level: 'error', label: `${key}: this kernel does not have that key` })
+        continue
+      }
       if (TEXT_KEYS.has(key)) {
         const parts = asText.split(/\s+/).map(Number)
         if (parts.length !== 2 || parts.some((n) => !Number.isInteger(n))) {
@@ -343,6 +347,9 @@ export class NetTunablesService {
   private async write(changes: Record<string, string>): Promise<OkResult> {
     if (!this.ctx.hasSudo) return { ok: false, error: 'changing kernel limits needs sudo' }
     const failures: string[] = []
+    // Only what `sysctl -w` actually accepted goes to the file below - a key
+    // that failed live has no business being written as if it persisted.
+    const applied: Record<string, string> = {}
     for (const [key, value] of Object.entries(changes)) {
       if (!TUNABLE_KEYS.includes(key as TunableKey)) continue
       if (!/^[\d ]+$/.test(value)) {
@@ -351,10 +358,20 @@ export class NetTunablesService {
       }
       const res = await this.ctx.execSudo(`sysctl -w ${key}="${value}"`, { timeoutMs: 20000 })
       if (res.code !== 0) failures.push(`${key}: ${(res.stderr || res.stdout).trim() || `exit ${res.code}`}`)
+      else applied[key] = value
     }
 
+    if (Object.keys(applied).length === 0) return { ok: false, error: failures.join('; ') }
+
     const state = await this.read()
-    const merged = { ...state.persisted, ...changes }
+    // A key this kernel no longer reports is one an earlier run of this
+    // module persisted for a feature that is now gone (module unloaded,
+    // IPv6 disabled) - carrying it forward would only feed the same
+    // sysctl -p failure back on every future write.
+    const persisted = Object.fromEntries(
+      Object.entries(state.persisted).filter(([key]) => state.current[key] !== undefined)
+    )
+    const merged = { ...persisted, ...applied }
     const body = [
       SYSCTL_HEADER,
       `# Written ${new Date().toISOString()}`,
@@ -377,8 +394,8 @@ export class NetTunablesService {
     }
 
     if (failures.length) return { ok: false, error: failures.join('; ') }
-    this.ctx.log(`applied ${Object.keys(changes).length} kernel limit(s) and persisted them to ${SYSCTL_FILE}`)
-    return { ok: true, data: `${Object.keys(changes).length}` }
+    this.ctx.log(`applied ${Object.keys(applied).length} kernel limit(s) and persisted them to ${SYSCTL_FILE}`)
+    return { ok: true, data: `${Object.keys(applied).length}` }
   }
 
   // ---------- Validation bounds ----------
@@ -430,7 +447,16 @@ export class NetTunablesService {
   rulesApply(payload: unknown): OkResult {
     const taken = takeToken(this.rulesSession, payload)
     if (!taken) return { ok: false, error: 'that check has expired or the form changed - check again' }
-    this.ctx.configSet({ rules: taken })
+    // The form is not prefilled with what is already set, so a submission
+    // with only one bound field filled in is normal, not "the other two are
+    // being cleared". Merge onto whatever is there instead of replacing the
+    // whole document, or saving one bound would silently drop another.
+    const existing = (this.ctx.configGet() as { rules?: Record<string, unknown> } | null)?.rules
+    const merged: Record<string, unknown> = {
+      ...(typeof existing === 'object' && existing !== null ? existing : {}),
+      ...taken
+    }
+    this.ctx.configSet({ rules: merged })
     this.ctx.log(`validation bounds saved: ${Object.keys(taken).join(', ') || 'none'}`)
     return { ok: true }
   }

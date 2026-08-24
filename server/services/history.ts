@@ -16,6 +16,7 @@ import {
   SYSTEM_HISTORY_STREAM
 } from '@shared/types'
 import { HISTORY_STREAM_PATTERN } from '@shared/modules'
+import { log } from '../log'
 import { registry } from '../session-registry'
 import { dataDir } from './store'
 
@@ -47,6 +48,12 @@ function hourKeyToMs(key: string): number {
  */
 const FILE_RE = /^([a-z][a-z0-9-]*)-(\d{10})\.jsonl$/
 
+/** A sample this far ahead of the server's own clock cannot be real - see `add()`. */
+const FUTURE_GRACE_MS = 3600_000
+
+/** A gap this big between consecutive samples of one stream is a clock step, not a slow poller - see `add()`. */
+const CLOCK_JUMP_MS = 5 * 60_000
+
 /** Filesystem-safe id for the machine the samples came from. */
 export function machineIdFor(mode: string, host?: string, username?: string): string {
   const raw = mode === 'local' ? 'local' : `${username ?? 'user'}@${host ?? 'host'}`
@@ -74,21 +81,41 @@ export class MetricsHistoryService {
   private timer: NodeJS.Timeout | null = null
   private registryId: string | null = null
   private lastFlush: number | null = null
+  /** False until the retention sweep has run once, so a fresh start prunes. */
+  private limitsApplied = false
+  /** Most recent `t` accepted per stream, to notice a clock step - see `add()`. */
+  private lastPointT = new Map<HistoryStream, number>()
 
   constructor(hostKey: string | null = null) {
     this.hostKey = hostKey
   }
 
+  /**
+   * Re-applying the settings already in force is the common case: every tab
+   * click, socket close and machine switch runs applyPollers, which configures
+   * the app history plus one service per connected machine. The retention
+   * sweep behind it readdir+stats every file under data/metrics, so it only
+   * runs when the limits actually changed - or once at startup, which is what
+   * prunes whatever was left behind while the server was down. A running
+   * server keeps pruning on every flush.
+   */
   configure(settings: HistorySettings): void {
-    const wasEnabled = this.settings.enabled
+    const before = this.settings
     this.settings = settings
-    if (wasEnabled && !settings.enabled) {
+    if (before.enabled && !settings.enabled) {
       this.flush()
       this.pending.clear()
     }
     if (settings.enabled && this.hostKey) this.startTimer()
     else this.stopTimer()
-    if (settings.enabled) this.enforceLimits()
+    const limitsChanged =
+      before.enabled !== settings.enabled ||
+      before.retentionHours !== settings.retentionHours ||
+      before.maxStorageMB !== settings.maxStorageMB
+    if (settings.enabled && (limitsChanged || !this.limitsApplied)) {
+      this.limitsApplied = true
+      this.enforceLimits()
+    }
   }
 
   /** Called on connect (host) and disconnect (null); flushes what is pending. */
@@ -98,6 +125,7 @@ export class MetricsHistoryService {
     this.hostKey = hostKey
     this.ring.clear()
     this.pending.clear()
+    this.lastPointT.clear()
     if (hostKey && this.settings.enabled) this.startTimer()
     else this.stopTimer()
   }
@@ -137,6 +165,28 @@ export class MetricsHistoryService {
   add(stream: HistoryStream, point: HistoryPoint): void {
     if (!HISTORY_STREAM_PATTERN.test(stream)) return
     if (!this.hostKey || !this.settings.enabled) return
+    // A point stamped more than an hour into the future would push the ring's
+    // age cutoff (below) out with it, making every real sample already in the
+    // ring look "too old" and wiping it in this same call - one bad `t` from
+    // a module, or the server's own clock stepped forward, must not cost the
+    // whole ring. Treated as stale and dropped rather than clamped: a clamped
+    // value could still land ahead of samples that arrive after it.
+    const now = Date.now()
+    if (point.t > now + FUTURE_GRACE_MS) {
+      log(
+        `history: dropped a "${stream}" sample timestamped ${new Date(point.t).toISOString()}, ` +
+          `more than an hour ahead of this server's clock`
+      )
+      return
+    }
+    const lastT = this.lastPointT.get(stream)
+    if (lastT != null && Math.abs(point.t - lastT) > CLOCK_JUMP_MS) {
+      log(
+        `history: "${stream}" samples jumped from ${new Date(lastT).toISOString()} to ` +
+          `${new Date(point.t).toISOString()} - the server clock likely changed`
+      )
+    }
+    this.lastPointT.set(stream, point.t)
     const ring = this.ring.get(stream) ?? []
     ring.push(point)
     const cutoff = point.t - HISTORY_RING_MS
@@ -270,6 +320,7 @@ export class MetricsHistoryService {
   purge(): void {
     this.pending.clear()
     this.ring.clear()
+    this.lastPointT.clear()
     try {
       rmSync(this.dir(), { recursive: true, force: true })
     } catch {

@@ -7,13 +7,21 @@ import {
 } from '@shared/modules'
 import { isRecord } from '@shared/validation'
 import { log } from '../log'
-import { isGithubRepoName } from './github'
+import { isGithubRepoName, readCappedJsonBody } from './github'
 import { readPrivateJson, writeAtomicPrivateJson } from './private-file'
 import { dataDir } from './store'
 
 export const REGISTRY_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const REGISTRY_CACHE_VERSION = 1
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
+
+/**
+ * The only host the catalog is ever read from. `registryUrl` already builds
+ * the URL from a validated `owner/repo`, but a redirect could still land the
+ * body somewhere else, so the response that is actually parsed is checked
+ * too.
+ */
+const REGISTRY_HOST = 'raw.githubusercontent.com'
 
 const EMPTY_REGISTRY: RegistryFile = { registryVersion: REGISTRY_VERSION, modules: [] }
 
@@ -31,7 +39,7 @@ function cacheFile(): string {
 
 export function registryUrl(repo: string): string {
   if (!isGithubRepoName(repo)) throw new Error(`"${repo}" is not a valid GitHub repository`)
-  return `https://raw.githubusercontent.com/${repo}/main/registry/modules.json`
+  return `https://${REGISTRY_HOST}/${repo}/main/registry/modules.json`
 }
 
 function message(error: unknown): string {
@@ -172,11 +180,21 @@ export async function getCatalog(repo: string, force = false): Promise<ModuleCat
     if (!fetchResponse.ok) {
       throw new Error(`GitHub returned ${fetchResponse.status} for ${sourceUrl}`)
     }
+    // A redirect chain must not be able to move the catalog off GitHub's raw
+    // host: what this file says is what the installer treats as "verified".
+    const finalHost = fetchResponse.url ? new URL(fetchResponse.url).hostname : REGISTRY_HOST
+    if (finalHost !== REGISTRY_HOST) {
+      throw new Error(`the catalog was served from ${finalHost}, not ${REGISTRY_HOST}`)
+    }
     let raw: unknown
     try {
-      raw = await fetchResponse.json()
-    } catch {
-      throw new Error('GitHub returned malformed catalog JSON')
+      // Capped and streamed: the catalog is a remote document that nothing
+      // here controls, and `response.json()` would buffer whatever arrives.
+      raw = await readCappedJsonBody(fetchResponse)
+    } catch (error) {
+      throw new Error(
+        `GitHub returned an unusable catalog body: ${error instanceof Error ? error.message : String(error)}`
+      )
     }
     const payload = parsePayload(raw)
     const fetchedAt = Date.now()

@@ -15,13 +15,13 @@ Everything `nvidia-smi` reports, as charts instead of a table, plus the controls
 
 ## What it runs on the target
 
-One command per tick, three queries in the same shell:
+Since 2.3.0 the metrics are not polled: one persistent stream per machine feeds every tick,
 
 ```sh
-nvidia-smi --query-gpu=... --format=csv,noheader,nounits
-nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory ...
-nvidia-smi --query-gpu=index,gpu_uuid ...          # maps a process to its GPU
+nvidia-smi --query-gpu=... --query-compute-apps=... --format=csv,noheader,nounits -lms <interval>
 ```
+
+so the target pays for one long-lived process instead of a process spawn per tick. If the stream dies repeatedly (an `nvidia-smi` without `-lms`, a driver reset), the module falls back to a per-tick poller running the same queries, and says so in the log.
 
 The controls each run one elevated command: `nvidia-smi -pl`, `-pm`, `-lgc`, `-rgc`, and `kill -KILL` for the process table. Without a sudo password they are disabled and the page says so.
 

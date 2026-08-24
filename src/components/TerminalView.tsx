@@ -3,8 +3,9 @@ import { Terminal } from '@xterm/xterm'
 import type { ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { api } from '@/lib/api'
+import { createReplayGate } from '@/lib/terminal-replay'
 import { useApp } from '@/state/store'
-import { cn, errorMessage } from '@/lib/utils'
+import { cn } from '@/lib/utils'
 
 /**
  * xterm paints on a canvas, so it cannot inherit any of the theme's CSS
@@ -50,17 +51,28 @@ export function TerminalView({ terminalId, visible }: { terminalId: string; visi
     termRef.current = term
     fitRef.current = fit
 
-    // Replay anything printed before this view mounted.
-    void api.terminals.buffer(terminalId).then((buf) => {
-      if (buf) term.write(buf)
-    }).catch((err) => {
-      useApp.getState().showNotice('error', errorMessage(err))
+    // Nothing writes to a disposed terminal: both the replay and the events
+    // it is ordered against can land after this view is gone.
+    let mounted = true
+    const gate = createReplayGate((text) => {
+      if (mounted) term.write(text)
     })
 
-    term.onData((data) => api.terminals.write(terminalId, data))
-    const unsub = api.terminals.onData(({ id, data }) => {
-      if (id === terminalId) term.write(data)
+    // Subscribed before the replay is asked for, and held by the gate until it
+    // answers - the shell keeps printing during that round trip, and its
+    // output belongs after the replay's, exactly once.
+    const unsub = api.terminals.onData(({ id, data, seq }) => {
+      if (id === terminalId) gate.live(seq, data)
     })
+    void api.terminals
+      .buffer(terminalId)
+      .then((replay) => gate.replay(replay))
+      .catch((err) => {
+        gate.giveUp()
+        useApp.getState().noticeError(err)
+      })
+
+    term.onData((data) => api.terminals.write(terminalId, data))
 
     const doFit = (): void => {
       try {
@@ -76,6 +88,7 @@ export function TerminalView({ terminalId, visible }: { terminalId: string; visi
     ro.observe(el)
 
     return () => {
+      mounted = false
       ro.disconnect()
       unsub()
       term.dispose()

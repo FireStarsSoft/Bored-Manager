@@ -19,6 +19,26 @@ import { registry } from '../session-registry'
 /** Conservative allow-list for package names passed to shell commands. */
 const PKG_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9+._:@-]*$/
 
+/**
+ * Which of the three managers the target has. Ends in `; true` so a machine
+ * with none of them still exits 0 - that is what makes "code 0 and nothing
+ * echoed" a real answer worth caching, and any other exit a probe that did
+ * not finish (see detect()).
+ */
+const PROBE_CMD =
+  `command -v apt-get >/dev/null 2>&1 && echo apt; ` +
+  `command -v dnf >/dev/null 2>&1 && echo dnf; ` +
+  `command -v pacman >/dev/null 2>&1 && echo pacman; true`
+
+interface Detection {
+  manager: PackageManager
+  /**
+   * The probe never ran, so `manager` is *unknown* rather than 'none'.
+   * Nothing was cached: the next call probes again.
+   */
+  failed: boolean
+}
+
 const EMPTY_OVERVIEW: PackagesOverview = {
   manager: 'none',
   installedCount: 0,
@@ -156,7 +176,14 @@ export class PackagesService {
     private emitLog: (data: string) => void,
     private emitState: (state: PkgActionState) => void,
     private readonly target: ConnectionManager = connection,
-    private readonly owner = 'core'
+    /**
+     * Which target this instance drives. It names the registry entry of a
+     * running action, so a clean close kills the right one; it is deliberately
+     * not the tracker `owner`, which stays 'core' - a package action is the
+     * app's own work, not a fourth owner beside 'core', a module id and
+     * 'terminal' (see ServiceEntry.owner).
+     */
+    private readonly machineId = 'local'
   ) {}
 
   reset(): void {
@@ -169,29 +196,42 @@ export class PackagesService {
     return this.state
   }
 
-  /** Detect the target's package manager once per connection. */
-  private async detect(): Promise<PackageManager> {
-    if (this.manager) return this.manager
-    if (!this.target.connected) return 'none'
-    const res = await this.target.exec(
-      `command -v apt-get >/dev/null 2>&1 && echo apt; ` +
-        `command -v dnf >/dev/null 2>&1 && echo dnf; ` +
-        `command -v pacman >/dev/null 2>&1 && echo pacman; true`,
-      { timeoutMs: 10000 }
-    )
+  /**
+   * Detect the target's package manager, once per connection.
+   *
+   * Only a real answer is cached. A probe that never ran - the 10 s timeout
+   * firing while the machine is loaded, no channel to open, an executor
+   * disposed mid-call - resolves with empty stdout and a non-zero code
+   * rather than throwing; caching that would pin the machine to "no package
+   * manager" for the rest of the connection, with nothing in the UI able to
+   * clear it short of reconnecting.
+   */
+  private async detect(): Promise<Detection> {
+    if (this.manager) return { manager: this.manager, failed: false }
+    if (!this.target.connected) return { manager: 'none', failed: true }
+    const res = await this.target.exec(PROBE_CMD, { timeoutMs: 10000 })
     const found = res.stdout.split('\n').map((s) => s.trim())
-    this.manager = found.includes('apt')
+    const manager: PackageManager = found.includes('apt')
       ? 'apt'
       : found.includes('dnf')
         ? 'dnf'
         : found.includes('pacman')
           ? 'pacman'
           : 'none'
-    return this.manager
+    // A manager echoed before the probe was cut short is still a fact. Only
+    // an empty answer from a run that did not finish says nothing at all.
+    if (manager === 'none' && (res.code !== 0 || res.signal)) {
+      const why = res.signal ? `signal ${res.signal}` : `exit ${res.code}`
+      log(`package manager probe did not finish (${why}): ${res.stderr.trim().slice(0, 200) || 'no output'}`)
+      return { manager: 'none', failed: true }
+    }
+    this.manager = manager
+    return { manager, failed: false }
   }
 
   async overview(): Promise<PackagesOverview> {
-    const manager = await this.detect()
+    const { manager, failed } = await this.detect()
+    if (failed) return { ...EMPTY_OVERVIEW, manager, probeFailed: true }
     if (manager === 'none' || !this.target.connected) return { ...EMPTY_OVERVIEW, manager }
 
     if (manager === 'apt') {
@@ -264,7 +304,7 @@ export class PackagesService {
   }
 
   async search(query: string): Promise<PackageSearchResult[]> {
-    const manager = await this.detect()
+    const { manager } = await this.detect()
     const q = query.trim()
     if (manager === 'none' || !q || q.length > 100) return []
     const quoted = shQuote(q)
@@ -370,14 +410,15 @@ export class PackagesService {
     if (this.state.running) return { ok: false, error: 'another package operation is running' }
     if (!this.target.connected) return { ok: false, error: 'not connected' }
     if (pkg != null && !PKG_NAME_RE.test(pkg)) return { ok: false, error: 'invalid package name' }
-    const manager = await this.detect()
+    const { manager, failed } = await this.detect()
+    if (failed) return { ok: false, error: 'could not tell which package manager this machine uses - try again' }
     if (manager === 'none') return { ok: false, error: 'no supported package manager found' }
     const cmd = this.actionCmd(manager, action, pkg)
     if (!cmd) return { ok: false, error: 'invalid action' }
 
     try {
-      const handle = await this.target.streamSudo(`${cmd} 2>&1`, this.owner)
-      const registryId = registry.register(`packages:${this.owner}:${action}`, () => handle.kill())
+      const handle = await this.target.streamSudo(`${cmd} 2>&1`, 'core')
+      const registryId = registry.register(`packages:${this.machineId}:${action}`, () => handle.kill())
       const tracked = { handle, registryId }
       this.action = tracked
       this.state = { running: true, action, target: pkg }

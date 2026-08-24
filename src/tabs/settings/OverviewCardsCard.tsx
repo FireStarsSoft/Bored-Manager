@@ -40,18 +40,28 @@ function OverviewCardsCard(): React.JSX.Element | null {
           CPU, Memory, Network and Disk I/O are always shown. Everything below is optional; every
           card can be dragged into place on the Overview and is as tall as its content needs.
         </div>
-        {CORE_WIDGETS.map((c) => (
-          <div key={c.id} className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-sm">{c.label}</div>
-              <div className="text-xs text-muted-foreground">{c.desc}</div>
+        {CORE_WIDGETS.map((c) => {
+          // The per-core card is fed by the CPU collector; with that collector
+          // off the card can never render, so a live-looking switch would lie.
+          const gatedOff = c.id === 'perCoreCpu' && settings.collectors.cpu === false
+          return (
+            <div key={c.id} className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm">{c.label}</div>
+                <div className="text-xs text-muted-foreground">
+                  {gatedOff
+                    ? 'Off while the CPU collector is disabled (Data collection)'
+                    : c.desc}
+                </div>
+              </div>
+              <Switch
+                checked={!gatedOff && isWidgetOn(widgets, c.id, c.defaultEnabled)}
+                disabled={gatedOff}
+                onCheckedChange={(v) => toggle(c.id, v)}
+              />
             </div>
-            <Switch
-              checked={isWidgetOn(widgets, c.id, c.defaultEnabled)}
-              onCheckedChange={(v) => toggle(c.id, v)}
-            />
-          </div>
-        ))}
+          )
+        })}
         {[...byModule].map(([moduleName, entries]) => (
           <div key={moduleName} className="border-t border-border pt-2.5">
             <div className="mb-1.5 text-[0.65rem] uppercase tracking-wide text-muted-foreground">

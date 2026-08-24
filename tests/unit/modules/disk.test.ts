@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { parseFilesystems } from '../../../modules/disk/main/df'
 import { flattenDevices, parseLsblk } from '../../../modules/disk/main/lsblk'
+import activateDisk from '../../../modules/disk/main/index'
+import { moduleHarness } from '../../helpers/module-harness'
 
 describe('parseFilesystems', () => {
   it('reads a df -kPT ext4 root line into bytes and percent', () => {
@@ -108,5 +110,62 @@ describe('parseLsblk / flattenDevices', () => {
   it('walks parents before children', () => {
     const flat = flattenDevices(parseLsblk(JSON.stringify(tree)))
     expect(flat.map((d) => d.name)).toEqual(['sda', 'sda1'])
+  })
+})
+
+/**
+ * Which surface pays for the per-process I/O sweep.
+ *
+ * The fast poller's composite ends in a find over /proc and an awk across
+ * every readable /proc/<pid>/io - one roundtrip, but the most expensive one
+ * this module makes, repeated every one to five seconds. Only the Devices page
+ * shows what it collects: the File systems page and the Overview card read the
+ * slow `storage` stream and nothing else, and both used to start it anyway
+ * because "a surface of this module is open" was the only question being asked.
+ */
+describe('what starts the fast disk poller', () => {
+  /** True when applyPollers started the detail collector for these open streams. */
+  function detailStarted(activeStreams: string[]): boolean {
+    const harness = moduleHarness('disk', () => ({ stdout: '', stderr: '', code: 0 }), {
+      mode: 'tab',
+      activeStreams
+    })
+    const instance = activateDisk(harness.ctx)
+    instance.applyPollers?.()
+    // StorageService is constructed first, so the detail poller is second.
+    const started = harness.pollers[1].start.mock.calls.length > 0
+    instance.dispose?.()
+    return started
+  }
+
+  it('runs it for the page that shows per-process I/O', () => {
+    expect(detailStarted(['snapshot', 'series'])).toBe(true)
+  })
+
+  it('does not run it for a surface that only reads the slow storage stream', () => {
+    expect(detailStarted(['storage'])).toBe(false)
+  })
+
+  it('still runs it when the host cannot say what is being read', () => {
+    const harness = moduleHarness('disk', () => ({ stdout: '', stderr: '', code: 0 }), {
+      mode: 'tab'
+    })
+    const instance = activateDisk(harness.ctx)
+    instance.applyPollers?.()
+
+    expect(harness.pollers[1].start).toHaveBeenCalled()
+    instance.dispose?.()
+  })
+
+  it('runs it regardless of any surface when detail polling is set to always', () => {
+    const harness = moduleHarness('disk', () => ({ stdout: '', stderr: '', code: 0 }), {
+      mode: 'always',
+      activeStreams: ['storage']
+    })
+    const instance = activateDisk(harness.ctx)
+    instance.applyPollers?.()
+
+    expect(harness.pollers[1].start).toHaveBeenCalled()
+    instance.dispose?.()
   })
 })

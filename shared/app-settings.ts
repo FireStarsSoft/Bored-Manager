@@ -365,7 +365,11 @@ export function normalizeAppSettings(value: unknown): AppSettings {
       trustProxy:
         typeof serverRaw['trustProxy'] === 'boolean'
           ? serverRaw['trustProxy']
-          : DEFAULT_SETTINGS.server.trustProxy
+          : DEFAULT_SETTINGS.server.trustProxy,
+      reconnectOnStart:
+        typeof serverRaw['reconnectOnStart'] === 'boolean'
+          ? serverRaw['reconnectOnStart']
+          : DEFAULT_SETTINGS.server.reconnectOnStart
     },
     auth: {
       enabled:
@@ -380,5 +384,47 @@ export function normalizeAppSettings(value: unknown): AppSettings {
       sessionIdle: normalizeIdle(authRaw['sessionIdle'])
     },
     update
+  }
+}
+
+/**
+ * What one settings control changes. The nested groups are merged over what is
+ * already stored, so a card can save one field without restating the rest -
+ * which is the point: a full-document write from a browser holding a stale copy
+ * silently reverts every change made since it loaded.
+ */
+export type SettingsPatch = Partial<Omit<AppSettings, 'server' | 'auth' | 'update'>> & {
+  server?: Partial<AppSettings['server']>
+  auth?: Partial<AppSettings['auth']>
+  update?: Partial<AppSettings['update']>
+}
+
+/**
+ * Apply a patch to the settings in force. Every nested group is merged rather
+ * than replaced; the flat fields are taken as given. The result still goes
+ * through `normalizeAppSettings` before it is stored, so a patch cannot smuggle
+ * a value the schema would reject.
+ *
+ * This runs on the server, against the document the server holds. Merging in
+ * the browser - which is where it used to happen - meant merging into whatever
+ * copy that tab loaded, however long ago.
+ */
+export function applySettingsPatch(current: AppSettings, patch: SettingsPatch): AppSettings {
+  return {
+    ...current,
+    ...patch,
+    refresh: { ...current.refresh, ...(patch.refresh ?? {}) },
+    slowRefresh: { ...current.slowRefresh, ...(patch.slowRefresh ?? {}) },
+    overviewWidgets: { ...current.overviewWidgets, ...(patch.overviewWidgets ?? {}) },
+    // The layout is one value, not a set of keys: a drag rewrites the whole
+    // arrangement for that breakpoint, and merging would resurrect cards the
+    // user just moved away.
+    overviewLayout: patch.overviewLayout ?? current.overviewLayout,
+    collectors: { ...current.collectors, ...(patch.collectors ?? {}) },
+    detailPolling: { ...current.detailPolling, ...(patch.detailPolling ?? {}) },
+    history: { ...current.history, ...(patch.history ?? {}) },
+    server: { ...current.server, ...(patch.server ?? {}) },
+    auth: { ...current.auth, ...(patch.auth ?? {}) },
+    update: { ...current.update, ...(patch.update ?? {}) }
   }
 }

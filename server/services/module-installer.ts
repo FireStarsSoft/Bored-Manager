@@ -24,6 +24,7 @@ import type {
   ModuleInstallKind,
   ModuleInstallState,
   ModuleManifest,
+  ModuleRecoveryFailure,
   ModuleRuntimeState,
   ModuleSource,
   ModuleValidation,
@@ -56,14 +57,14 @@ import { moduleFolderHash, modulesDir, moduleDir } from './modules-host'
 import { backupFile, writeAtomicPrivateFile } from './private-file'
 import { getCatalog } from './registry'
 import {
+  appRoot,
   appVersion,
   dataDir,
   deleteModuleConfig,
   deleteModuleData,
   ensurePrivateDir,
   moduleConfigPath,
-  moduleDataPath,
-  writeModuleRegistry
+  moduleDataPath
 } from './store'
 
 /**
@@ -77,12 +78,41 @@ import {
  */
 
 const MAX_LOG_LINES = 400
-const WORK_PREFIX = 'bored-manager-module-'
+export const WORK_PREFIX = 'bored-manager-module-'
 const TRANSACTION_DIRECTORY = 'module-transactions'
 const TRANSACTION_VERSION = 1
 const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const CONFIRMATION_TTL_MS = 5 * 60 * 1000
 const TRANSACTION_ID_PATTERN = /^[0-9a-f]{32}$/
+const STALE_WORKSPACE_MS = 60 * 60 * 1000
+
+/**
+ * A module install/uninstall workspace is discarded when the operation ends
+ * (see discardWorkspace), but the app quitting mid-operation leaves one
+ * behind in the OS temp dir forever. Swept on every ModuleInstallerService
+ * startup, same as cleanupStaleUploadDirs in ../uploads.
+ */
+export function cleanupStaleModuleWorkspaces(
+  baseDir = tmpdir(),
+  now = Date.now(),
+  maxAgeMs = STALE_WORKSPACE_MS
+): void {
+  try {
+    for (const entry of readdirSync(baseDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(WORK_PREFIX)) continue
+      const path = join(baseDir, entry.name)
+      try {
+        if (now - statSync(path).mtimeMs >= maxAgeMs) {
+          rmSync(path, { recursive: true, force: true })
+        }
+      } catch {
+        // A concurrently removed or unreadable stale folder is harmless.
+      }
+    }
+  } catch {
+    // Temp cleanup is best effort; workspace creation still reports real errors.
+  }
+}
 
 type TransactionOperation = 'install' | 'uninstall'
 type TransactionPhase =
@@ -524,6 +554,79 @@ function removeUntouchedTransaction(journal: TransactionJournal): void {
   rmSync(transactionFile(journal.transactionId), { force: true })
 }
 
+/**
+ * The directories whose names must never reach the browser inside an error.
+ * `redactPaths` catches Windows paths and the usual POSIX prefixes on its own,
+ * but an install under /mnt, /srv/apps or /root - all of which install.sh
+ * allows - is none of those, and a failed rename reports its absolute path.
+ */
+function redactedRoots(): string[] {
+  return [appRoot(), dataDir(), modulesDir()]
+}
+
+/** Where a discarded transaction's previous module folder is parked - out of the discovery path. */
+function discardedBackupDir(transactionId: string): string {
+  return join(transactionDir(), `${transactionId}.backup`)
+}
+
+/**
+ * What a journal says about itself, read as leniently as the file allows.
+ * Only used once the strict parse has already failed: the module id is what
+ * decides which module has to be kept from starting, and it is worth reading
+ * out of a file that cannot be trusted for anything else.
+ */
+function describeJournal(file: string): {
+  id: string | null
+  operation: TransactionOperation | null
+} {
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as unknown
+    if (!isRecord(raw)) return { id: null, operation: null }
+    const id = raw['id']
+    const operation = raw['operation']
+    return {
+      id: typeof id === 'string' && MODULE_ID_PATTERN.test(id) ? id : null,
+      operation: operation === 'install' || operation === 'uninstall' ? operation : null
+    }
+  } catch {
+    return { id: null, operation: null }
+  }
+}
+
+/**
+ * The `modules/<id>.candidate-<txid>` and `.backup-<txid>` folders one
+ * transaction left behind, found by scanning rather than by asking the
+ * journal - the journal may be the thing that could not be read.
+ */
+function transactionFolders(transactionId: string): { candidates: string[]; backups: string[] } {
+  let names: string[] = []
+  try {
+    names = readdirSync(modulesDir())
+  } catch {
+    return { candidates: [], backups: [] }
+  }
+  return {
+    candidates: names.filter((name) => name.endsWith(`.candidate-${transactionId}`)),
+    backups: names.filter((name) => name.endsWith(`.backup-${transactionId}`))
+  }
+}
+
+/**
+ * Say so when a committed transaction's module folder is not what it left.
+ * Not something to recover from - the operation finished, and its cleanup is
+ * finishing here - but it means something outside the installer has been in
+ * `modules/` since, which is the one thing that would otherwise leave no trace.
+ */
+function noteCommittedMismatch(journal: TransactionJournal): void {
+  const present = existsSync(moduleDir(journal.id))
+  if (journal.operation === 'install' ? present : !present) return
+  log(
+    `[module-installer] transaction ${journal.transactionId} committed an ` +
+      `${journal.operation} of "${journal.id}", but its folder is ` +
+      `${present ? 'present' : 'missing'}; finishing cleanup and leaving the folder as it is`
+  )
+}
+
 function phaseMayHaveMutatedState(phase: TransactionPhase): boolean {
   return (
     phase === 'moving-target' ||
@@ -591,8 +694,11 @@ export class ModuleInstallerService {
     private readonly onState: (state: ModuleInstallState) => void,
     private readonly onListChanged: () => void,
     /** `settings.update.repo`, read lazily so a change takes effect immediately. */
-    private readonly getRepo: () => string
-  ) {}
+    private readonly getRepo: () => string,
+    private readonly baseDir: string = tmpdir()
+  ) {
+    cleanupStaleModuleWorkspaces(this.baseDir)
+  }
 
   getState(): ModuleInstallState {
     return this.state
@@ -623,7 +729,7 @@ export class ModuleInstallerService {
 
   private createWorkspace(): string {
     this.discardWorkspace()
-    const work = mkdtempSync(join(tmpdir(), WORK_PREFIX))
+    const work = mkdtempSync(join(this.baseDir, WORK_PREFIX))
     chmodPrivate(work, 0o700)
     this.workspace = work
     return work
@@ -642,9 +748,18 @@ export class ModuleInstallerService {
     this.staged = null
   }
 
+  /**
+   * A directory that cannot be listed counts as pending: starting another
+   * transaction on top of one that may still be there is worse than refusing.
+   */
   private hasPendingTransaction(): boolean {
     if (!existsSync(transactionDir())) return false
-    return readdirSync(transactionDir()).some((name) => name.endsWith('.json'))
+    try {
+      return readdirSync(transactionDir()).some((name) => name.endsWith('.json'))
+    } catch (error) {
+      log(`[module-installer] the transaction directory could not be listed: ${internalErrorDetail(error)}`)
+      return true
+    }
   }
 
   // ---------- Startup recovery ----------
@@ -653,34 +768,77 @@ export class ModuleInstallerService {
    * Recover every interrupted install/update/uninstall before ModulesHost.init
    * reconciles the folders with the registry. Incomplete work is rolled back;
    * a committed transaction only has its backup/snapshot cleanup finished.
+   *
+   * Nothing in here throws. This runs on the boot path, and a journal that
+   * cannot be recovered is not always a transient thing: an in-process
+   * rollback that failed for a reason still present at the next start (a full
+   * or read-only disk while restoring the module-data snapshot), a data/
+   * directory restored by hand with the snapshot or the module folders
+   * missing, a readdir that fails for anything other than ENOENT. Any of those
+   * used to abort the start before the listener was up, so the service
+   * restarted every few seconds and the only way out was deleting files by
+   * hand, which nothing documented.
+   *
+   * So a failure is recorded on the install state instead, for Settings to
+   * show. The journal is deliberately kept: it is what blocks the next
+   * operation, and renaming it aside would unblock the app while the module
+   * folder, its config and the registry may each be from a different half of
+   * the operation. The module it belongs to is marked unusable for the same
+   * reason. `modules:recover` retries; `modules:discardTransaction` is how an
+   * operator who has read the reason gets out.
+   *
+   * Returns how many transactions were recovered.
    */
   recoverPendingTransactions(): number {
-    if (!existsSync(transactionDir())) return 0
+    const failures: ModuleRecoveryFailure[] = []
     let recovered = 0
-    let names: string[]
-    try {
-      names = readdirSync(transactionDir())
-        .filter((name) => name.endsWith('.json'))
-        .sort()
-    } catch (error) {
-      throw publicFailure(error, 'Interrupted module operations could not be recovered')
+    let names: string[] = []
+    if (existsSync(transactionDir())) {
+      try {
+        names = readdirSync(transactionDir())
+          .filter((name) => name.endsWith('.json'))
+          .sort()
+      } catch (error) {
+        failures.push({
+          transactionId: '',
+          moduleId: null,
+          operation: null,
+          reason: diagnostic(
+            error,
+            'the module transaction directory could not be read',
+            redactedRoots()
+          )
+        })
+      }
     }
 
     for (const name of names) {
       const transactionId = name.slice(0, -'.json'.length)
+      const file = join(transactionDir(), name)
       try {
         if (!TRANSACTION_ID_PATTERN.test(transactionId)) {
-          throw new Error('unexpected transaction journal filename')
+          // Named so the reason says which file, since the failure it produces
+          // carries no transaction id to discard by (see the catch below).
+          throw new Error(`unexpected transaction journal filename "${name}"`)
         }
-        const journal = parseJournal(join(transactionDir(), name), transactionId)
-        const target = moduleDir(journal.id)
-        const committedLooksComplete =
-          journal.phase === 'committed' &&
-          (journal.operation === 'install' ? existsSync(target) : !existsSync(target))
+        const journal = parseJournal(file, transactionId)
 
-        if (journal.phase === 'committed' && committedLooksComplete) {
-          removeTransactionArtifacts(journal)
-        } else if (journal.phase === 'rolled-back') {
+        if (journal.phase === 'committed' || journal.phase === 'rolled-back') {
+          // Both phases are somebody's last word - the operation's own, or its
+          // undo's - so all that is left of either is the artefacts.
+          //
+          // This used to accept a committed transaction only while the module
+          // folder still looked the way the operation had left it, and roll it
+          // back when it did not, which reverses an operation that by then had
+          // already changed the registry, the module-owned files and the
+          // folder. A folder says nothing about who put it there: an app
+          // update re-extracting the shipped modules, or an operator dropping
+          // one back, was enough to bring an uninstalled module and every one
+          // of its old settings back out of the backup that a failed cleanup
+          // had left behind. Nothing may reverse a committed transaction, so a
+          // folder that does not match it is worth a line in the log and no
+          // more - and the rescan below tells the host what is really there.
+          if (journal.phase === 'committed') noteCommittedMismatch(journal)
           removeTransactionArtifacts(journal)
         } else if (!phaseMayHaveMutatedState(journal.phase)) {
           removeUntouchedTransaction(journal)
@@ -688,7 +846,16 @@ export class ModuleInstallerService {
           if (!journal.registry) throw new Error('transaction has no registry snapshot')
           restoreModuleFolder(journal)
           restorePersistentFiles(journal)
-          writeModuleRegistry(cloneRegistry(journal.registry))
+          // Through the host, not straight to the file. At boot either would
+          // do - init() reads the file back a moment later - but recover() and
+          // discardTransaction() run this same pass long after init(), and the
+          // host keeps the registry in memory from then on. A disk-only write
+          // would leave states holding the version the interrupted operation
+          // had recorded: the module would read as 'files modified' against
+          // the hash of a version no longer on disk, refuse to reload, and the
+          // next persist() from anywhere would put that entry back on disk.
+          // This is what the in-process rollback already uses.
+          this.host.restoreModuleRegistrySnapshot(cloneRegistry(journal.registry))
           writeJournal(journal, 'rolled-back')
           removeTransactionArtifacts(journal)
         }
@@ -701,14 +868,159 @@ export class ModuleInstallerService {
         this.host.rescan(basename(backupDir(journal.id, journal.transactionId)))
         recovered++
       } catch (error) {
-        throw publicFailure(
-          error,
-          'Interrupted module operations could not be recovered',
-          'MODULE_RECOVERY_FAILED'
-        )
+        // The journal that failed to parse is exactly the one whose module has
+        // to be kept from starting, so read the id back as leniently as the
+        // file allows rather than giving up on knowing it.
+        const damaged = describeJournal(file)
+        failures.push({
+          // Only an id the discard RPC will accept; a journal whose filename is
+          // not one cannot be discarded by id, and offering the operator a
+          // button that is refused every time is worse than not offering it.
+          transactionId: TRANSACTION_ID_PATTERN.test(transactionId) ? transactionId : '',
+          moduleId: damaged.id,
+          operation: damaged.operation,
+          reason: diagnostic(
+            error,
+            'the interrupted module operation could not be finished',
+            redactedRoots()
+          )
+        })
+        if (damaged.id) {
+          // Re-read first: a rollback that threw halfway may still have swapped
+          // the folder, and if the folder is gone entirely there is nothing
+          // left to keep from starting.
+          this.host.rescan(damaged.id)
+          this.host.markUnusable(
+            damaged.id,
+            `an interrupted ${damaged.operation ?? 'module'} operation could not be recovered - ` +
+              'see Settings > Modules'
+          )
+        }
       }
     }
+
+    this.reportRecovery(failures)
     return recovered
+  }
+
+  /**
+   * Publish what recovery found. Called on every pass, so it stays quiet when
+   * there is nothing to say and nothing was being shown.
+   */
+  private reportRecovery(failures: ModuleRecoveryFailure[]): void {
+    if (failures.length === 0) {
+      if (this.state.recoveryFailures?.length) {
+        this.setState({ phase: 'idle', error: undefined, recoveryFailures: undefined })
+      }
+      return
+    }
+    for (const failure of failures) {
+      log(
+        `[module-installer] transaction ${failure.transactionId || '(directory)'} ` +
+          `for ${failure.moduleId ?? 'an unknown module'} could not be recovered: ${failure.reason}`
+      )
+    }
+    this.setState({
+      phase: 'error',
+      recoveryFailures: failures,
+      error:
+        failures.length === 1
+          ? 'An interrupted module operation could not be recovered'
+          : `${failures.length} interrupted module operations could not be recovered`
+    })
+  }
+
+  /**
+   * Retry recovery once whatever stopped it has been dealt with - disk freed,
+   * permissions fixed, a snapshot put back. The same pass the boot runs, so a
+   * transaction that recovers here needs no restart.
+   */
+  recover(): ModuleInstallState {
+    if (this.busy()) return this.setState({ error: 'Another module operation is running' })
+    this.recoverPendingTransactions()
+    if (this.state.recoveryFailures?.length) return this.state
+    this.notifyListChanged()
+    return this.setState({ phase: 'idle', error: undefined, recoveryFailures: undefined })
+  }
+
+  /**
+   * Stop blocking module operations on a transaction recovery cannot finish.
+   * Deliberately a separate, operator-only step: afterwards the module folder,
+   * its config and the registry entry may each be from a different half of the
+   * operation, which is exactly why recovery will not do this by itself.
+   *
+   * Nothing irreplaceable goes. The journal is renamed, not deleted; the
+   * config/module-data snapshot stays; the previous module folder is moved out
+   * of `modules/` into the transaction directory beside it, where the host
+   * cannot discover it but an operator can still find it. Only the candidate
+   * folder is removed - it is build output, and installing again makes another.
+   */
+  discardTransaction(transactionId: string): ModuleInstallState {
+    if (this.busy()) return this.setState({ error: 'Another module operation is running' })
+    if (!TRANSACTION_ID_PATTERN.test(transactionId)) {
+      return this.setState({ phase: 'error', error: 'That is not a module transaction id' })
+    }
+    const file = transactionFile(transactionId)
+    if (!existsSync(file)) {
+      return this.setState({
+        phase: 'error',
+        error: 'That interrupted operation is not on disk any more'
+      })
+    }
+    const described = describeJournal(file)
+    const { candidates, backups } = transactionFolders(transactionId)
+    let parked: string | null = null
+    // The journal goes first, because renaming it is the whole point: it is
+    // what unblocks module operations. Everything after it is tidying, and a
+    // tidying step that fails must not leave the operator worse off than
+    // before they pressed the button - which is what happens if the module's
+    // only remaining folder is moved and then the journal rename throws.
+    try {
+      renameSync(file, `${file}.discarded`)
+    } catch (error) {
+      return this.failState(error, 'The interrupted operation could not be discarded')
+    }
+    try {
+      for (const name of candidates) {
+        rmSync(join(modulesDir(), name), { recursive: true, force: true })
+      }
+      // One transaction only ever touches one module, so there is at most one
+      // backup; anything else keeping that suffix stays where it is.
+      if (backups[0] && !existsSync(discardedBackupDir(transactionId))) {
+        renameSync(join(modulesDir(), backups[0]), discardedBackupDir(transactionId))
+        parked = discardedBackupDir(transactionId)
+      }
+    } catch (error) {
+      // A rename across filesystems (data/ on its own mount) is the likely
+      // reason. Leaving the folder in modules/ is untidy but never lossy, and
+      // the transaction is already unblocked either way.
+      if (backups[0]) parked = join(modulesDir(), backups[0])
+      log(`[module-installer] discard cleanup did not finish: ${internalErrorDetail(error)}`)
+    }
+    log(
+      `[module-installer] transaction ${transactionId} (${described.operation ?? 'operation'} of ` +
+        `${described.id ?? 'an unknown module'}) was discarded by an operator; the journal was kept ` +
+        `as ${basename(file)}.discarded${parked ? `, the previous module folder is at ${parked}` : ''}`
+    )
+    if (described.id) {
+      // Re-read from disk, because a rollback that failed halfway may still
+      // have swapped the folder - then kept from starting all the same. What
+      // is in there now is whatever the interrupted operation left, possibly
+      // half one version and half another; reloading it from Settings is the
+      // way back once the files are known to be the ones that should run.
+      this.host.rescan(described.id)
+      this.host.markUnusable(
+        described.id,
+        'an interrupted module operation was discarded without being rolled back - ' +
+          'reload this module once its files are the ones that should run'
+      )
+    }
+    for (const name of candidates) this.host.rescan(name)
+    for (const name of backups) this.host.rescan(name)
+    this.recoverPendingTransactions()
+    this.notifyListChanged()
+    if (this.state.recoveryFailures?.length) return this.state
+    return this.setState({ phase: 'idle', error: undefined, recoveryFailures: undefined })
   }
 
   // ---------- Inspect ----------

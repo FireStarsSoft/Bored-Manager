@@ -170,3 +170,46 @@ export function parseRpcServerFrame(value: unknown): RpcFrameParseResult<RpcServ
       }
   }
 }
+/**
+ * How long a handler may take before the server answers the call itself. An
+ * invoke is dispatched in order with everything else that socket sent, so a
+ * handler that never returns does not just leave one button spinning: it holds
+ * up every later frame from that browser until the queue overflows and the
+ * socket is closed.
+ */
+export const RPC_HANDLER_TIMEOUT_MS = 60_000
+/**
+ * The browser's own backstop, deliberately a little later than the server's so
+ * that a real answer - including the server's own timeout error, which says
+ * which call it was - normally wins the race.
+ */
+export const RPC_INVOKE_TIMEOUT_MS = 75_000
+/** The backstop for the calls below, where only the socket dropping is news. */
+export const RPC_LONG_INVOKE_TIMEOUT_MS = 15 * 60_000
+
+/**
+ * Calls whose work is bounded by something other than this server: a package
+ * manager, a download, an SSH handshake, or a module's own method. Cutting
+ * those off at a minute would abandon work that is going fine, so they are
+ * given no deadline at either end - each one reports progress on a stream or a
+ * state channel rather than through how long the call takes.
+ */
+const UNBOUNDED_RPC_CHANNELS: ReadonlySet<string> = new Set([
+  'conn:connect',
+  'conn:reconnect',
+  'metrics:refreshSlow',
+  'modules:catalogRefresh',
+  'modules:checkUrl',
+  'modules:install',
+  'packages:action',
+  'packages:overview',
+  'packages:search',
+  'update:apply',
+  'update:check',
+  'update:checkRepo'
+])
+
+/** `module:` covers every module method and log stream: that code is not ours. */
+export function isUnboundedRpc(channel: string): boolean {
+  return channel.startsWith('module:') || UNBOUNDED_RPC_CHANNELS.has(channel)
+}

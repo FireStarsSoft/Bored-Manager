@@ -10,6 +10,8 @@
 | [MAINTENANCE.md](MAINTENANCE.md) | release a version: the checklist, schema versions, reviewing a community module |
 | [CHANGELOGS.MD](CHANGELOGS.MD) | see what changed per app version |
 | [examples/hello/](examples/hello/) | copy a complete, working v2 module as a starting point |
+| [perf-baseline.md](perf-baseline.md) | compare what the app costs now against a measured run: the scenarios, the numbers, and how they were taken |
+| [audit-2026-08.md](audit-2026-08.md) | look one finding up: the August 2026 audit of 0.3.7 in full, each row with where it was fixed |
 
 The user-facing overview — features, requirements, installation, troubleshooting — is in [../README.MD](../README.MD).
 

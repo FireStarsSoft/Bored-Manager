@@ -4,11 +4,11 @@
     {
       "id": "hello",
       "name": "Hello",
-      "description": "Uptime demo module",
+      "description": "A worked example of a v2 module: one poller, a confirm-gated action, two pages and one Overview widget.",
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager",
       "version": "2.0.0",
-      "minAppVersion": "0.1.0",
+      "minAppVersion": "0.0.1",
       "download": "https://github.com/FireStarsSoft/Bored-Manager/releases/download/v0.1.0/hello-2.0.0.zip",
       "sha256": "a1237e40330c54acad49765a9afaabbcd39d7b7457674e7f676efe4474b3de5b",
       "verifiedAt": "2026-08-14"

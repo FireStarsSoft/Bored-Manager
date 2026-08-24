@@ -104,4 +104,33 @@ describe('source-bound module registry cache', () => {
     expect((await getCatalog('owner/repo', true)).entries).toEqual([])
     expect((await getCatalog('owner/repo')).entries).toEqual([])
   })
+  it('refuses a catalog body over the byte cap instead of buffering it', async () => {
+    // The catalog is a remote document nobody here controls; response.json()
+    // would happily buffer whatever arrives.
+    const huge = 'x'.repeat(5 * 1024 * 1024)
+    const oversized = new Response(huge, {
+      headers: { 'content-type': 'application/json' }
+    })
+    const fetchMock = vi.fn().mockResolvedValueOnce(oversized)
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await getCatalog('owner/repo')
+
+    expect(result).toMatchObject({ entries: [], fetchedAt: null, stale: true })
+  })
+
+  it('refuses a catalog that a redirect served from another host', async () => {
+    const redirected = Response.json(
+      { registryVersion: REGISTRY_VERSION, modules: [entry] }
+    )
+    Object.defineProperty(redirected, 'url', {
+      value: 'https://evil.example/owner/repo/main/registry/modules.json'
+    })
+    const fetchMock = vi.fn().mockResolvedValueOnce(redirected)
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await getCatalog('owner/repo')
+
+    expect(result).toMatchObject({ entries: [], fetchedAt: null, stale: true })
+  })
 })

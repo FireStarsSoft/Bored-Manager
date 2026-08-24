@@ -1,5 +1,7 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { createServer, request as nodeRequest, type IncomingHttpHeaders } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
 import type { Express } from 'express'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
@@ -236,6 +238,36 @@ describe.sequential('HTTP Host, CSRF, and error boundary', () => {
       const cookie = response.headers['set-cookie']?.join('; ') ?? ''
       expect(cookie).toContain('HttpOnly')
       expect(cookie).not.toContain('Secure')
+    })
+  })
+
+  it('caches hashed assets for a year but never caches index.html', async () => {
+    const rendererDir = join(temp.path, 'out', 'renderer')
+    mkdirSync(join(rendererDir, 'assets'), { recursive: true })
+    writeFileSync(join(rendererDir, 'assets', 'index-abc123.js'), 'console.log(1)')
+    writeFileSync(join(rendererDir, 'index.html'), '<!doctype html><title>Bored Manager</title>')
+    const settings = structuredClone(DEFAULT_SETTINGS)
+    const { app } = build(settings)
+
+    await withServer(app, async (port) => {
+      const asset = await send(port, '/assets/index-abc123.js')
+      expect(asset.status).toBe(200)
+      expect(asset.headers['cache-control']).toBe('public, max-age=31536000, immutable')
+
+      const indexByPath = await send(port, '/index.html')
+      expect(indexByPath.status).toBe(200)
+      expect(indexByPath.headers['cache-control']).toBe('no-store')
+
+      // The SPA fallback - what every non-/api/, non-static route resolves
+      // to - must not cache either, or a reload after an update could keep
+      // serving the previous bundle's index.html forever.
+      const root = await send(port, '/')
+      expect(root.status).toBe(200)
+      expect(root.headers['cache-control']).toBe('no-store')
+
+      const deepLink = await send(port, '/some/module/page')
+      expect(deepLink.status).toBe(200)
+      expect(deepLink.headers['cache-control']).toBe('no-store')
     })
   })
 })

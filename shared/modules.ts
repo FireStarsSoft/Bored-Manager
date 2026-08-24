@@ -190,14 +190,24 @@ export interface ModuleRuntimeState {
   updatedAt: number
 }
 
-/** An installed module as the Settings page sees it. */
+/**
+ * An installed module as the Settings page sees it. The module's own README
+ * and CHANGELOG are deliberately not here: the list is pushed to every browser
+ * whenever anything about any module changes, and shipping a few hundred KB of
+ * prose nobody has asked to read made every toggle cost that much per client.
+ * The Details dialog fetches them for one module with `modules:docs`.
+ */
 export interface ModuleDescriptor {
   manifest: ModuleManifest
   state: ModuleRuntimeState
   integrity: ModuleIntegrity
   /** Set when the module is present but cannot be run, with the reason. */
   problem?: string
-  /** Present when the module ships them, for the Details dialog. */
+}
+
+/** What a module ships to read, fetched on demand for the Details dialog. */
+export interface ModuleDocs {
+  /** Undefined when the module ships no such file. */
   readme?: string
   changelog?: string
 }
@@ -243,6 +253,24 @@ export type ModuleInstallPhase =
   | 'done'
   | 'error'
 
+/**
+ * An interrupted install/uninstall that startup recovery could not finish.
+ *
+ * The journal stays on disk, so module operations stay blocked until either a
+ * retry succeeds or the operator discards it: renaming it aside automatically
+ * would unblock the app while the module folder, its config and the registry
+ * may still be half rolled back.
+ */
+export interface ModuleRecoveryFailure {
+  /** Journal file name without `.json`; empty when the directory itself could not be listed. */
+  transactionId: string
+  /** The module it was for - null when the journal was too damaged to say. */
+  moduleId: string | null
+  operation: 'install' | 'uninstall' | null
+  /** Why recovery stopped, already stripped of host paths. */
+  reason: string
+}
+
 export interface ModuleInstallState {
   phase: ModuleInstallPhase
   /** Archive being inspected: a URL or the path of the picked file. */
@@ -256,8 +284,12 @@ export interface ModuleInstallState {
   }
   /** Tail of the build output while phase is 'building'. */
   log?: string[]
-  /** Set once the module is in place; the app has to restart to load it. */
-  restartRequired?: boolean
+  /**
+   * What the last recovery pass could not finish. Non-empty means every
+   * module operation is blocked until Settings -> Modules retries or discards
+   * these.
+   */
+  recoveryFailures?: ModuleRecoveryFailure[]
   error?: string
 }
 
@@ -327,6 +359,8 @@ export interface ModuleExecResult {
 export interface ModuleExecOptions {
   stdin?: string
   timeoutMs?: number
+  /** Kill the command early - e.g. a user-cancelled or module-disabled batch job - instead of waiting out timeoutMs. */
+  signal?: AbortSignal
 }
 
 /** A command that keeps running, with its output arriving as it comes. */
@@ -363,11 +397,23 @@ export interface ModuleHistoryPoint {
  * touches the app folder or another module's state.
  *
  * The context is **revoked** when the module is deactivated (switched off,
- * reloaded, uninstalled, or on a clean close): every member below throws
- * `module "<id>" is no longer running` from that moment on. A module that
- * kept a reference to `ctx` in a stray timer or an unresolved promise
- * therefore cannot go on running commands, emitting or writing files after
- * the app has been told it is gone.
+ * reloaded, uninstalled, or on a clean close). A module that kept a reference
+ * to `ctx` in a stray timer or an unresolved promise therefore cannot go on
+ * running commands, emitting or writing files after the app has been told it
+ * is gone. What that looks like depends on the member:
+ *
+ * - `exec`, `execSudo`, `stream`, `streamSudo` reject with
+ *   `module "<id>" is no longer running`, and `handle`, `createPoller` (and a
+ *   poller's `start`) throw it. A module has to be able to tell that its
+ *   command did not run.
+ * - `emit`, `addHistory`, `log`, `configSet` and `hostDataSet` do nothing;
+ *   `configGet`, `hostDataGet` and `hostKey` return `null`. The point of
+ *   revoking those is "write nothing more", which doing nothing satisfies -
+ *   and unlike a throw it cannot escape a detached promise and take the
+ *   server down. The first such call is logged against the module.
+ *
+ * Either way, work that outlives `dispose()` is a bug in the module: see the
+ * checklist in docs/MODULE-RULESET.md.
  */
 export interface ModuleContext {
   readonly id: string
@@ -384,14 +430,55 @@ export interface ModuleContext {
   /** True when commands can be elevated (root, or a sudo password was given). */
   readonly hasSudo: boolean
   createPoller(name: string, tick: () => Promise<void>): ModulePoller
-  /** Fast interval in ms for a settings.refresh key; 0 means "paused". */
+  /**
+   * Fast interval in ms for a settings.refresh key; 0 means "paused".
+   * A key with no entry in settings.refresh reads as "normal", not paused.
+   */
   fastIntervalMs(key: string): number
-  /** Slow interval in seconds for a settings.slowRefresh key; 0 means manual. */
+  /**
+   * Slow interval in seconds for a settings.slowRefresh key; 0 means manual.
+   * A key with no entry in settings.slowRefresh reads back as 60.
+   */
   slowIntervalSec(key: string): number
   /** Detail collector mode for a settings.detailPolling key. */
   detailMode(key: string): 'tab' | 'always' | 'off'
   /** True while any of this module's pages is the visible tab (`<id>` or `<id>/<page>`). */
   readonly tabActive: boolean
+  /**
+   * The narrower form of `tabActive`: true while a surface that is open right
+   * now - a page of this module, or one of its Overview cards - actually
+   * reads `event`.
+   *
+   * For a module whose collectors all feed the same page, `tabActive` is the
+   * right gate and this adds nothing. It is for the module with one cheap
+   * stream and one expensive one: Disk's Overview card and its File systems
+   * page read only the slow `storage` stream, so gating the per-process I/O
+   * sweep on `tabActive` ran a walk of `/proc` on the target every couple of
+   * seconds for a card that never shows it.
+   *
+   * Only `{ kind: "stream" }` sources and a history source's `liveEvent`
+   * count. A `log` block's stream is started and stopped by the block itself
+   * (`module:logs:start` / `module:logs:stop`), so it is never gated here.
+   *
+   * Anything the host cannot answer for - a spec that failed to load, or one
+   * it has not read yet - falls back to `tabActive` rather than to false: a
+   * page that never fills in is a worse failure than a poller that runs.
+   */
+  streamActive(event: string): boolean
+  /**
+   * True for exactly one connected machine's instance of this module at a
+   * time. Most modules never need this - their poller collects from the
+   * machine they are bound to, so one instance per machine is the point. It
+   * is for the few (a fleet or BMC sweep) whose slow section reaches a list
+   * the user configured rather than the machine this instance happens to be
+   * connected through, where two connected machines running the same
+   * automatic sweep would be duplicate work against the same targets. The
+   * instance whose tab is open wins; with none open, whichever connected
+   * first does, so there is still exactly one primary. A manual,
+   * user-pressed refresh should run regardless of this flag - only the
+   * automatic poller needs to check it.
+   */
+  readonly isPrimaryInstance: boolean
   /** Push a payload to the module's renderer half under this event name. */
   emit(event: string, payload: unknown): void
   /**
@@ -414,6 +501,17 @@ export interface ModuleContext {
   configGet(): unknown
   /** Replace the settings above. Throws if the payload is over 512 KB. */
   configSet(value: unknown): void
+  /**
+   * Called with the new value whenever this module's config changes,
+   * including a write made by another instance of this module on a
+   * different connected machine - the two do not share process memory, so a
+   * module that keeps its own copy of `configGet()` instead of reading it
+   * fresh every time needs this to notice. Returns a function that stops
+   * listening; a module that subscribes does not have to unsubscribe itself
+   * before `dispose()`, since revoking the context drops it anyway, but
+   * doing so is tidier.
+   */
+  onConfigChange(cb: (value: unknown) => void): () => void
   /**
    * What this module remembers about the machine that is connected right now,
    * kept on the app's disk and not on the target. Returns null when nothing is

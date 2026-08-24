@@ -52,14 +52,14 @@ export const useModuleSpecs = create<ModuleSpecsState>((set) => ({
   list: [],
   async refresh() {
     const generation = ++specsRefreshGeneration
-    try {
-      const list = await api.modules.specs()
-      if (generation !== specsRefreshGeneration) return
-      set({ list })
-    } catch {
-      // A transient failure keeps showing the previous specs rather than
-      // blanking every module page at once.
-    }
+    // A failure here leaves `list` exactly as it was - the previous specs
+    // keep rendering rather than every module page blanking at once - but it
+    // is not swallowed: it rejects so the caller (src/state/store.ts wraps
+    // every call site in refreshModuleSpecs) can tell the user and offer a
+    // retry, instead of a sidebar that just stays empty with no reason given.
+    const list = await api.modules.specs()
+    if (generation !== specsRefreshGeneration) return
+    set({ list })
   }
 }))
 
@@ -186,6 +186,8 @@ export interface SidebarEntry {
   order: number
   pages: SidebarPageEntry[]
   specs: Record<string, PageSpec>
+  /** Reason a declared page's spec failed to load, keyed by page id - see `ModuleSpecsEntry.pageProblems`. */
+  pageProblems: Record<string, string>
 }
 
 /** Route string for a module page, sent as `activeTab` / `ui:activeTab`. */
@@ -228,7 +230,8 @@ export function sidebarEntries(
       icon: first.icon ?? iconByName(undefined),
       order: first.order ?? 50,
       pages,
-      specs: specEntry?.pages ?? {}
+      specs: specEntry?.pages ?? {},
+      pageProblems: specEntry?.pageProblems ?? {}
     })
   }
   return out

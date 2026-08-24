@@ -44,6 +44,7 @@ function ModulesCard(): React.JSX.Element {
   const modules = useApp((s) => s.modules)
   const setModules = useApp((s) => s.setModules)
   const showNotice = useApp((s) => s.showNotice)
+  const noticeError = useApp((s) => s.noticeError)
   const [state, setState] = React.useState<ModuleInstallState | null>(null)
   const [url, setUrl] = React.useState('')
   const [details, setDetails] = React.useState<ModuleDescriptor | null>(null)
@@ -51,6 +52,7 @@ function ModulesCard(): React.JSX.Element {
   const [confirmUnverified, setConfirmUnverified] = React.useState(false)
   const [confirmRemove, setConfirmRemove] = React.useState<ModuleDescriptor | null>(null)
   const [reloadingId, setReloadingId] = React.useState<string | null>(null)
+  const [recovering, setRecovering] = React.useState(false)
   const [catalog, setCatalog] = React.useState<ModuleCatalog | null>(null)
   const [catalogBusy, setCatalogBusy] = React.useState(false)
   const [appVersion, setAppVersion] = React.useState<string | null>(null)
@@ -62,14 +64,14 @@ function ModulesCard(): React.JSX.Element {
     void api.modules
       .installState()
       .then((s) => setState((cur) => cur ?? s))
-      .catch((err) => showNotice('error', errorMessage(err)))
+      .catch(noticeError)
     return off
-  }, [showNotice])
+  }, [noticeError])
 
   React.useEffect(() => {
-    void api.modules.catalog().then(setCatalog).catch((err) => showNotice('error', errorMessage(err)))
-    void api.app.info().then((info) => setAppVersion(info.version)).catch((err) => showNotice('error', errorMessage(err)))
-  }, [showNotice])
+    void api.modules.catalog().then(setCatalog).catch(noticeError)
+    void api.app.info().then((info) => setAppVersion(info.version)).catch(noticeError)
+  }, [noticeError])
 
   const busy = ['downloading', 'extracting', 'validating', 'installing', 'building'].includes(
     state?.phase ?? 'idle'
@@ -123,6 +125,45 @@ function ModulesCard(): React.JSX.Element {
     if (next.error) showNotice('error', next.error)
   }
 
+  /**
+   * An install or uninstall that was interrupted and could not be rolled back
+   * blocks every module operation until it is settled. Retrying is the first
+   * thing to try: recovery usually stopped on something outside the app (a
+   * full disk, a permission) that the operator has just fixed.
+   */
+  const doRecover = async (): Promise<void> => {
+    setRecovering(true)
+    try {
+      const next = await api.modules.recover()
+      setState(next)
+      showNotice(
+        next.recoveryFailures?.length ? 'error' : 'info',
+        next.recoveryFailures?.length
+          ? (next.error ?? 'The interrupted operation still could not be recovered')
+          : 'The interrupted module operation was recovered'
+      )
+    } catch (err) {
+      noticeError(err)
+    } finally {
+      setRecovering(false)
+    }
+  }
+
+  /** Give up on one interrupted operation. Files are kept - see the panel's wording. */
+  const doDiscard = async (transactionId: string): Promise<void> => {
+    setRecovering(true)
+    try {
+      const next = await api.modules.discardTransaction(transactionId)
+      setState(next)
+      if (next.error) showNotice('error', next.error)
+      else showNotice('info', 'The interrupted operation was discarded; module operations work again')
+    } catch (err) {
+      noticeError(err)
+    } finally {
+      setRecovering(false)
+    }
+  }
+
   /** Recompiles a module from its files on disk and brings it back to life - no restart. */
   const doReload = async (m: ModuleDescriptor): Promise<void> => {
     setReloadingId(m.manifest.id)
@@ -133,7 +174,7 @@ function ModulesCard(): React.JSX.Element {
         res.ok ? `${m.manifest.name} reloaded` : `${m.manifest.name}: ${res.error}`
       )
     } catch (err) {
-      showNotice('error', errorMessage(err))
+      noticeError(err)
     } finally {
       setReloadingId(null)
     }
@@ -157,6 +198,70 @@ function ModulesCard(): React.JSX.Element {
           <span className="mono">docs/MODULE-RULESET.md</span>{' '}
           to write your own.
         </div>
+
+        {/* An interrupted install/uninstall recovery could not finish */}
+        {!!state?.recoveryFailures?.length && (
+          <Alert variant="destructive">
+            <AlertTriangle aria-hidden />
+            <AlertDescription className="flex flex-col gap-2">
+              <span className="font-medium">
+                {state.recoveryFailures.length === 1
+                  ? 'An interrupted module operation could not be recovered'
+                  : `${state.recoveryFailures.length} interrupted module operations could not be recovered`}
+              </span>
+              <span>
+                The app is running normally, but installing, updating and removing modules stays
+                blocked until this is settled, and the module it belongs to will not start. Deal
+                with what the reason names - disk space, a permission, a{' '}
+                <span className="mono">data/</span> folder put back by hand - then retry.
+              </span>
+              {state.recoveryFailures.map((failure) => (
+                <div
+                  key={failure.transactionId || 'directory'}
+                  className="flex flex-col gap-1 rounded-md border border-destructive/30 p-2"
+                >
+                  <span className="text-xs">
+                    {failure.operation ?? 'operation'}
+                    {failure.moduleId ? ` of ${failure.moduleId}` : ''}
+                    {failure.transactionId ? (
+                      <span className="mono text-muted-foreground"> · {failure.transactionId}</span>
+                    ) : null}
+                  </span>
+                  <span className="break-words text-xs">{failure.reason}</span>
+                  {!!failure.transactionId && (
+                    <div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy || recovering}
+                        onClick={() => void doDiscard(failure.transactionId)}
+                      >
+                        <Trash2 className="size-3" /> Discard
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ))}
+              <span className="text-xs">
+                Discarding only stops the blocking. Nothing is deleted: the journal, its snapshot
+                and the module folder the operation moved aside are all kept under{' '}
+                <span className="mono">data/module-transactions/</span>, and the module&apos;s own
+                folder is left exactly as the interrupted operation left it - reload or reinstall it
+                once you know the files on disk are the ones that should run.
+              </span>
+              <div>
+                <Button size="sm" disabled={busy || recovering} onClick={() => void doRecover()}>
+                  {recovering ? (
+                    <Loader2 className="size-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="size-3" />
+                  )}
+                  Retry recovery
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
 
         {/* Installed modules */}
         <div className="divide-y divide-border rounded-md border border-border">
@@ -344,7 +449,7 @@ function ModulesCard(): React.JSX.Element {
           </pre>
         )}
 
-        {state?.phase === 'error' && !validation && state.error && (
+        {state?.phase === 'error' && !validation && !state.recoveryFailures?.length && state.error && (
           <Alert variant="destructive">
             <XCircle aria-hidden />
             <AlertDescription className="break-words">{state.error}</AlertDescription>
@@ -353,7 +458,12 @@ function ModulesCard(): React.JSX.Element {
 
         {validation && !busy && <ModuleChecks validation={validation} />}
 
-        {(ready || validation || state?.phase === 'error') && !busy && (
+        {/*
+          Hidden while an unrecoverable transaction is blocking everything: its
+          own panel above owns the way out, and this row's Discard means
+          something else entirely (throw away the module being inspected).
+        */}
+        {!state?.recoveryFailures?.length && (ready || validation || state?.phase === 'error') && !busy && (
           <div className="flex flex-wrap gap-2">
             {ready && (
               <Button

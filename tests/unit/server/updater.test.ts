@@ -346,3 +346,58 @@ describe('pending update result', () => {
     expect(service.consumeResult()).toBeNull()
   })
 })
+
+
+describe('checkRepo release lookup', () => {
+  const ASSET = 'https://example.test/bored-manager-0.4.0.zip'
+
+  function releaseResponse(): Response {
+    return new Response(
+      JSON.stringify({
+        tag_name: 'v0.4.0',
+        body: 'release notes',
+        assets: [
+          { name: 'bored-manager-0.4.0.zip', browser_download_url: ASSET },
+          { name: 'bored-manager-0.4.0.zip.sha256', browser_download_url: `${ASSET}.sha256` }
+        ]
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )
+  }
+
+  it('resolves the asset from one API call and does not ask for the branch fallback', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/releases/latest')) return releaseResponse()
+        throw new Error(`unexpected request: ${url}`)
+      })
+
+    const info = await new UpdaterService(() => undefined, temp.path).checkRepo(
+      'FireStarsSoft/Bored-Manager'
+    )
+
+    expect(info.latestVersion).toBe('0.4.0')
+    expect(info.assetUrl).toBe(ASSET)
+    // Documented as "when there is no matching asset", and the renderer only
+    // falls back to it when assetUrl is missing.
+    expect(info.fallbackUrl).toBeUndefined()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('still reports the release when repository metadata is rate limited', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) return releaseResponse()
+      return new Response('{"message":"API rate limit exceeded"}', {
+        status: 403,
+        headers: { 'x-ratelimit-remaining': '0' }
+      })
+    })
+
+    await expect(
+      new UpdaterService(() => undefined, temp.path).checkRepo('FireStarsSoft/Bored-Manager')
+    ).resolves.toMatchObject({ latestVersion: '0.4.0', assetUrl: ASSET })
+  })
+})

@@ -46,7 +46,7 @@ The sections below are the user-facing overview. The detail lives in [`docs/`](d
 - **Clean close**: every process and channel the app creates (terminals, watchers, log streams, pollers, SSH) is registered in a session registry and cleaned up when the server stops — nothing is left behind on the target machine. History still in memory is written out before exit.
 - **In-app update**: three sources — **Check for updates** against the GitHub repo, a zip URL, or a zip uploaded from the browser. The update is a transaction with automatic rollback; settings, accounts, saved connections and modules you installed yourself are kept. See *Updating the app*.
 - **About / no CDN**: Settings → About shows the app version, Apache-2.0, the GitHub repo, and every bundled library with its license. The UI does not load assets from a CDN or any other third-party host — everything is packed with the app.
-- **Portable**: all code, data (`data/`) and icons (`assets/`) live in this one folder. Deleting the folder uninstalls the app completely.
+- **Portable**: all code, data (`data/`) and icons (`assets/`) live in this one folder. Deleting it removes every byte the app stores; the one thing outside it is the systemd user unit, so run `./uninstall.sh` first (or `./uninstall.sh --purge`) to drop that too.
 
 ## Requirements
 
@@ -74,7 +74,7 @@ Needs Node.js 20+, `curl` or `wget`, and `unzip`. The installer registers a syst
 
 `./install.sh --repair` reinstalls dependencies, rebuilds, and heals an unbootable first-run settings file (what `run.sh` and the in-app updater call).
 
-Running the same one-liner (or `./install.sh`) against an existing install **updates** it: the running process is stopped first, `data/` is kept, `--port` / `--host` are only written when you pass those flags, a module you installed yourself that the new version does not ship is carried over, and the service is restarted.
+Running the same one-liner against an existing install **updates** it to the latest release: the running process is stopped first, `data/` is kept, `--port` / `--host` are only written when you pass those flags, a module you installed yourself that the new version does not ship is carried over, and the service is restarted. Running `./install.sh` from inside the install folder is an **in-place** update instead - it reinstalls and rebuilds the tree that is already there and downloads nothing, so use the one-liner or `./bored-manager update` to move to a newer version.
 
 `--refresh` reinstalls the app and every module but keeps accounts, settings and UI config. `--renew` deletes the folder (including all data) and installs from scratch — type `YES`, or pass `--yes` when piping through `curl | bash`.
 
@@ -229,7 +229,7 @@ data/auth-lock.json                # global wrong-password counter
 
 ## Updating the app
 
-From the install folder, `./bored-manager update` (or `./bored-manager update --source <zip|url>`) uses the same pipeline as the WebUI. Three sources are also available in **Settings → Software update**, all through the same validate → backup → swap → rebuild → start pipeline:
+From the install folder, `./bored-manager update` (or `./bored-manager update --source <zip|url>`) downloads the release, checks its checksum and that the archive really is a Bored Manager tree, then hands over to the same backup → swap → rebuild → start transaction the WebUI uses. It does **not** run the per-check PASS/ERROR validation below, so for an archive you did not build yourself prefer **Settings → Software update**, where three sources go through the full validate → backup → swap → rebuild → start pipeline:
 
 1. **GitHub repo** (default `FireStarsSoft/Bored-Manager`, editable on that card) → *Check for updates* → *Download & test* the release zip (or the `main` branch if that repo has no release yet).
 2. **Zip URL** — paste a GitHub release asset or source archive; the field is **remembered** for next time.
@@ -250,7 +250,7 @@ See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for the exact checks and transact
 ./bored-manager uninstall --purge --yes
 ```
 
-Without `--purge` the folder stays; delete it yourself to remove settings, accounts, logs and metrics history. Everything the app owns lives inside that folder.
+Without `--purge` the folder stays; delete it yourself to remove settings, accounts, logs and metrics history. Every file the app owns lives inside that folder - but the installer also wrote `~/.config/systemd/user/bored-manager.service` and enabled linger for your user, and `uninstall.sh` is what removes those, so run it rather than only deleting the folder.
 
 ## Troubleshooting
 

@@ -141,7 +141,7 @@ The archive is then unpacked and graded, **PASS** or **ERROR with a reason per c
 | All core files present | any path in `REQUIRED_UPDATE_ENTRIES` (`server/services/update-archive.ts`) is missing |
 | Toolchain to build present | the `vite` devDependency or the `build` script is missing |
 
-Non-blocking warnings: the new version is not newer than the installed one (reinstalling or downgrading on purpose is allowed), and the new version has no `scripts/update.sh` (you would not be able to update from inside the app afterwards).
+Non-blocking warnings: the new version is not newer than the installed one (reinstalling or downgrading on purpose is allowed), and no matching SHA-256 sidecar was available for the archive. A missing `scripts/update.sh` is **not** a warning - it is one of the required entries above, so the archive fails the check and *Confirm & install* never appears.
 
 ### 2. Replace and install
 

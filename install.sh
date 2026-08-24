@@ -507,8 +507,14 @@ else
 fi
 
 # --- write into --dir --------------------------------------------------------
-DIR="$(cd "$(dirname "$DIR")" 2>/dev/null && pwd)/$(basename "$DIR")" || DIR="$DIR"
-mkdir -p "$(dirname "$DIR")"
+# An assignment takes its status from the LAST substitution on the right, and
+# that was basename, which always succeeds - so `|| DIR="$DIR"` never fired and
+# a --dir whose parent does not exist collapsed to /<basename> instead. Create
+# the parent first, then resolve it, so a bad path fails loudly.
+DIR_PARENT="$(dirname "$DIR")"
+mkdir -p "$DIR_PARENT" || die "cannot create the parent folder $DIR_PARENT"
+DIR_PARENT="$(cd "$DIR_PARENT" && pwd)" || die "cannot resolve the parent folder $DIR_PARENT"
+DIR="$DIR_PARENT/$(basename "$DIR")"
 
 copy_into() {
   local from="$1" to="$2"

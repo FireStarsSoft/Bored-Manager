@@ -6,6 +6,8 @@ data/
 start-app.cmd
 start-app.vbs
 *.log
+# Release archives written by scripts/package.sh <outdir>.
+dist/
 scripts/*.zip
 scripts/*.log
 # Modules quarantined by an app update, and the folders the installer keeps

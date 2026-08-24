@@ -332,7 +332,11 @@ run_repair() {
 
 log "Installing dependencies and building the new version (this takes a few minutes)..."
 echo ""
-chmod +x "$APP_DIR/install.sh" "$APP_DIR/run.sh" "$APP_DIR/bored-manager" 2>/dev/null || true
+# The zip extractor writes every file 0600 and cp -a preserves that, while
+# install.sh --repair returns before the chmod its full run ends with - so the
+# shipped entry points have to be made executable here. uninstall.sh matters
+# most: `bored-manager uninstall` exec()s it directly.
+chmod +x "$APP_DIR/install.sh" "$APP_DIR/run.sh" "$APP_DIR/bored-manager" "$APP_DIR/uninstall.sh" "$APP_DIR"/scripts/*.sh 2>/dev/null || true
 INSTALL_EXIT=0
 run_repair || INSTALL_EXIT=$?
 QUARANTINED=""

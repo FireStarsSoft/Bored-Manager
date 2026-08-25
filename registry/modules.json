@@ -2,6 +2,58 @@
   "registryVersion": 1,
   "modules": [
     {
+      "id": "gpu",
+      "name": "GPU",
+      "description": "Utilisation, VRAM, temperature and power charts for every GPU the machine reports, with power limit, persistence and clock controls plus an auto power cap that follows the GPUs the machine actually has.",
+      "author": "Bored Manager",
+      "homepage": "https://github.com/FireStarsSoft/Bored-Manager-GPU",
+      "repo": "FireStarsSoft/Bored-Manager-GPU",
+      "version": "2.3.7",
+      "minAppVersion": "0.4.0",
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-GPU/releases/download/v2.3.7/gpu-2.3.7.zip",
+      "sha256": "25985fab1137906a6ba6f8eedc85258b3b604a9315cedfaac32f1256887abd76",
+      "verifiedAt": "2026-08-26"
+    },
+    {
+      "id": "container",
+      "name": "Container",
+      "description": "Docker and Incus side by side: containers with CPU, memory, network and block I/O, inspect with logs and an exec shell, images, volumes and networks - plus tags, bulk create and bulk actions with a check step before anything runs, and installing either runtime on a machine that has neither.",
+      "author": "Bored Manager",
+      "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Container",
+      "repo": "FireStarsSoft/Bored-Manager-Container",
+      "version": "3.1.13",
+      "minAppVersion": "0.4.0",
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-Container/releases/download/v3.1.13/container-3.1.13.zip",
+      "sha256": "2cc44697bed4bcff5475087e3cb4fef23cc253ece7ebcdaa91567dc25d8c922c",
+      "verifiedAt": "2026-08-26"
+    },
+    {
+      "id": "service-fleet",
+      "name": "Services",
+      "description": "Watch and control systemd services across every machine in an IP range from one page: a status wall per machine, bulk start/stop/restart with a check step, and bulk install of the units you decided every machine must have.",
+      "author": "Bored Manager",
+      "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Services",
+      "repo": "FireStarsSoft/Bored-Manager-Services",
+      "version": "1.1.9",
+      "minAppVersion": "0.4.0",
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-Services/releases/download/v1.1.9/service-fleet-1.1.9.zip",
+      "sha256": "40677252ea727f25a8d1b8a8e096f470ee105ce4919ee9ff391e086a5d426192",
+      "verifiedAt": "2026-08-26"
+    },
+    {
+      "id": "bmc",
+      "name": "BMC",
+      "description": "Control server mainboards out-of-band through their BMC using IPMI over LAN: power, sensors, event log, boot device.",
+      "author": "Bored Manager",
+      "homepage": "https://github.com/FireStarsSoft/Bored-Manager-BMC",
+      "repo": "FireStarsSoft/Bored-Manager-BMC",
+      "version": "1.0.8",
+      "minAppVersion": "0.4.0",
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-BMC/releases/download/v1.0.8/bmc-1.0.8.zip",
+      "sha256": "12f11664e663ac39ebda12cc9da2de19107fadf5d08ed19d13cc5d49c8c5d604",
+      "verifiedAt": "2026-08-26"
+    },
+    {
       "id": "hello",
       "name": "Hello",
       "description": "A worked example of a v2 module: one poller, a confirm-gated action, two pages and one Overview widget.",

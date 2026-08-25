@@ -69,10 +69,10 @@ curl -fsSL https://raw.githubusercontent.com/FireStarsSoft/Bored-Manager/main/in
 wget -qO- https://raw.githubusercontent.com/FireStarsSoft/Bored-Manager/main/install.sh | bash -s -- --port 9090 --no-service
 
 # install from a zip already downloaded
-curl -fsSL https://raw.githubusercontent.com/FireStarsSoft/Bored-Manager/main/install.sh | bash -s -- --source ./bored-manager-0.4.0.zip
+curl -fsSL https://raw.githubusercontent.com/FireStarsSoft/Bored-Manager/main/install.sh | bash -s -- --source ./bored-manager-0.4.2.zip
 ```
 
-Needs Node.js 20+, `curl` or `wget`, and `unzip`. The installer registers a systemd user unit (`bored-manager.service`) unless you pass `--no-service`, then starts it. Open `http://127.0.0.1:8686` on the host, or `http://<ip>:8686` from another machine.
+Needs Node.js 20+ with `npm`, `curl` or `wget`, and `unzip`. The installer registers a systemd user unit (`bored-manager.service`) unless you pass `--no-service`, then starts it. Open `http://127.0.0.1:8686` on the host, or `http://<ip>:8686` from another machine.
 
 `./install.sh --repair` reinstalls dependencies, rebuilds, and heals an unbootable first-run settings file (what `run.sh` and the in-app updater call).
 

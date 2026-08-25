@@ -341,6 +341,20 @@ if [ "${NODE_MAJOR:-0}" -lt 20 ]; then
 fi
 echo "  Node.js $(node -v) OK"
 
+# npm is a separate package on Debian/Ubuntu, so a machine can have a perfectly
+# good Node and no npm at all. repair_app runs `npm install` and `npm run
+# build`, several hundred lines below and after the tree has already been
+# copied into place - so finding out there is checked here instead, where the
+# message can still be acted on without anything having been written.
+if ! command -v npm >/dev/null 2>&1; then
+  echo "ERROR: npm was not found, and the build needs it."
+  echo "On Ubuntu / Kali:"
+  echo "  sudo apt update && sudo apt install -y npm"
+  echo "If you installed Node.js with nvm, npm comes with it - re-open the shell."
+  exit 1
+fi
+echo "  npm $(npm -v) OK"
+
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
   die "need curl or wget (sudo apt install -y curl)"
 fi

@@ -17,7 +17,7 @@ import { log, startLogSession } from './log'
 import { RPC_LIMITS, RpcRouter } from './rpc'
 import { deriveAllowedHostnames } from './security'
 import { currentModuleAttribution } from './services/module-attribution'
-import { appRoot, dataDir, hardenDataPermissions } from './services/store'
+import { appRoot, appVersion, dataDir, hardenDataPermissions } from './services/store'
 import { ensureDefaultAdmin } from './services/users'
 import { createUpgradeGate } from './ws-upgrade'
 import { isOpenBind, SETTINGS_VERSION } from '@shared/types'
@@ -63,7 +63,20 @@ function host(): string {
 }
 
 const buildTime = typeof __BUILD_TIME__ === 'string' ? __BUILD_TIME__ : 'unknown'
-const version = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev'
+/**
+ * What this server calls itself, and it has to be the same answer `app:info`
+ * gives: the renderer compares `push:hello`'s version against the one built
+ * into its own bundle and reloads the tab when they differ, because a mismatch
+ * means the server was updated or restarted under it.
+ *
+ * `__APP_VERSION__` only exists in a bundled build. Under `tsx` it does not, so
+ * the literal 'dev' that used to stand in here disagreed with the renderer's
+ * baked-in package version on every single hello - and the tab reloaded, hello'd
+ * again, and reloaded again, for as long as it was open. Reading package.json is
+ * what `appVersion()` already does for `app:info`, so both now say the same
+ * thing whichever way the server was started.
+ */
+const version = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : appVersion()
 log(
   `starting Bored Manager ${version} (build ${buildTime}, node ${process.versions.node}, ` +
     `${process.platform} ${process.arch}, root ${root})`

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { ChevronDown, ChevronRight, Download, Trash2, XCircle } from 'lucide-react'
+import { CheckCircle2, ChevronDown, ChevronRight, Download, Trash2, XCircle } from 'lucide-react'
 import type { ModuleInstallState } from '@shared/modules'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -40,6 +40,7 @@ export function ModuleInstallConsole({
   const busy = BUSY_PHASES.includes(state.phase)
   const ready = state.phase === 'ready'
   const failed = state.phase === 'error'
+  const finished = state.phase === 'done'
   const validation = state.validation
   const needsConfirm = validation?.status === 'warning'
   const blocked = !!state.recoveryFailures?.length
@@ -90,6 +91,19 @@ export function ModuleInstallConsole({
         </div>
       )}
 
+      {/*
+        The last line of a finished operation is the one worth reading -
+        "gpu@2.3.7 compiled and running - no restart needed" answers the
+        question the user actually had - so it is said in the open rather than
+        left inside a collapsed console that used to vanish on success.
+      */}
+      {finished && lines.length > 0 && (
+        <div className="flex items-start gap-1.5 text-xs text-success">
+          <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span className="break-words">{lines[lines.length - 1]}</span>
+        </div>
+      )}
+
       {failed && !validation && !blocked && state.error && (
         <Alert variant="destructive">
           <XCircle aria-hidden />
@@ -104,7 +118,7 @@ export function ModuleInstallConsole({
         panel owns the way out, and Discard here means something else entirely
         (throw away the module being inspected).
       */}
-      {!blocked && (ready || validation || failed) && !busy && (
+      {!blocked && (ready || validation || failed || finished) && !busy && (
         <div className="flex flex-wrap gap-2">
           {ready && (
             <Button variant={needsConfirm ? 'destructive' : 'default'} onClick={onInstall}>

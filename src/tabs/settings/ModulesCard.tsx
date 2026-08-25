@@ -108,7 +108,7 @@ function ModulesCard(): React.JSX.Element {
   const active =
     !!state &&
     !state.recoveryFailures?.length &&
-    (busy || ready || !!validation || state.phase === 'error')
+    (busy || ready || !!validation || state.phase === 'error' || state.phase === 'done')
   const anchorId = state?.moduleId ?? null
   const anchored =
     active && anchorId != null && (installedIds.has(anchorId) || listingById.has(anchorId))

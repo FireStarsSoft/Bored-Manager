@@ -117,6 +117,29 @@ describe('the buttons that end an operation', () => {
     expect(screen.getByText(/compiling the module/i)).toBeInTheDocument()
   })
 
+  /**
+   * The panel used to disappear the moment an install succeeded, taking the one
+   * line that answers "did it work" with it. The transcript's last line is the
+   * whole point of having written it, so a finished operation says it in the
+   * open and waits to be dismissed.
+   */
+  it('stays up when the work is done, with the line that says so', () => {
+    const { onDiscard } = panel({
+      phase: 'done',
+      log: [...transcript, 'gpu@2.3.7 compiled and running - no restart needed.']
+    })
+
+    expect(
+      screen.getByText('gpu@2.3.7 compiled and running - no restart needed.')
+    ).toBeInTheDocument()
+    expect(toggle()).toHaveTextContent('Console (8 lines)')
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('button', { name: /install/i })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /discard/i }))
+    expect(onDiscard).toHaveBeenCalledTimes(1)
+  })
+
   it('offers Discard but not Install after a failure', () => {
     panel({ phase: 'error', error: 'Download failed', log: transcript })
 

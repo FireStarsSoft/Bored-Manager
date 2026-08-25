@@ -167,7 +167,13 @@ export interface Api {
     /** Recompile a module's main half and bring it back to life - no restart. */
     reload(id: string): Promise<{ ok: true } | { ok: false; error: string }>
     installState(): Promise<ModuleInstallState>
-    checkUrl(url: string): Promise<ModuleInstallState>
+    /**
+     * Grade what is at `url`. `forModuleId` is the row whose Update button
+     * started this, so Settings can put the progress panel under it before the
+     * archive has been read far enough to name itself; leave it out for the
+     * manual URL box.
+     */
+    checkUrl(url: string, forModuleId?: string): Promise<ModuleInstallState>
     /** Uploads a zip the user picked in the browser and grades it. */
     checkFile(file: File): Promise<ModuleInstallState>
     install(confirmationToken: string): Promise<ModuleInstallState>

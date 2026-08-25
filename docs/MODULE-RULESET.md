@@ -1270,6 +1270,8 @@ npm run modules:pack -- docs/examples/hello  # -> scripts/hello-2.0.0.zip
 
 The script applies the rules it can check locally before writing the archive (including `id` === folder name, `apiVersion` 2, every `ui/` spec exists, no `entries.renderer`), so a zip it produces will not be rejected for something it could have told you about first. The result has one top-level folder named after the module id, with forward slashes throughout. `.dist/` is not packed.
 
+Developing the module in a repository of its own changes this in one way worth knowing: that repository's copy of the script fixes the archive timestamps instead of reading the clock, so the same source always packs to the same bytes and the `sha256` in a catalog entry becomes a property of the source rather than of one run. See [MODULE-REPO.md](MODULE-REPO.md) for that and for everything else the split adds — the vendored SDK, LF, CI, and why such a repository **must** have a published release before the app can install from it.
+
 ## Checklist before you publish
 
 - [ ] `npm run typecheck` is clean (module `main/` is typechecked with the app).
@@ -1288,9 +1290,16 @@ The script applies the rules it can check locally before writing the archive (in
 - [ ] Specs contain no URLs.
 - [ ] `README.md` and `CHANGELOG.md` are current, and `version` was raised.
 
+Two more if the module lives in [its own repository](MODULE-REPO.md):
+
+- [ ] `npm run sdk:check` is clean — no vendored copy of the app's `shared/` or of its compiler has been edited locally.
+- [ ] `npm run pack` twice, from a clean tree, produces the **same** sha256. A hash that moves between runs is a hash the catalog cannot vouch for.
+
 ## Getting into the catalog
 
 The in-app catalog is `registry/modules.json` on the configured update repo's `main` branch (default `FireStarsSoft/Bored-Manager`).
+
+> **The release has to exist first.** An entry naming a download that has not been published is a broken install for everyone who reads the list, and a repository laid out as [MODULE-REPO.md](MODULE-REPO.md) describes has no working default-branch fallback to soften it.
 
 1. Attach the zip to a GitHub release.
 2. Hash **that exact file**: `sha256sum my-module-1.0.0.zip`.

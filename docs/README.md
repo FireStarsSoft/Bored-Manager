@@ -6,6 +6,7 @@
 | [DEVELOPMENT.md](DEVELOPMENT.md) | set the project up, find where a change belongs, add a block type |
 | [MODULES.md](MODULES.md) | know how the app manages modules: lifecycle, catalog, integrity, what an update does to them |
 | [MODULE-RULESET.md](MODULE-RULESET.md) | **write a module** — the v2 manifest, `main/index.ts`, every UI block, and every installer check |
+| [MODULE-REPO.md](MODULE-REPO.md) | **ship a module from its own repository** — the layout, the vendored SDK, LF, packaging, `release.yml`, and why a release is not optional |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | package a release, install it, or understand the update transaction |
 | [MAINTENANCE.md](MAINTENANCE.md) | release a version: the checklist, schema versions, reviewing a community module |
 | [CHANGELOGS.MD](CHANGELOGS.MD) | see what changed per app version |

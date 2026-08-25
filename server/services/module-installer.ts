@@ -83,7 +83,13 @@ import {
  * transaction back, or finishes cleanup after a committed one.
  */
 
-const MAX_LOG_LINES = 400
+/**
+ * How much of one operation's transcript is kept. Exported for the test that
+ * proves the trim takes from the front: nothing a user can do reaches this in
+ * practice, because the one unbounded source - a compiler's diagnostics - is
+ * already cut to 2000 characters by `redactPaths` before it gets here.
+ */
+export const MAX_LOG_LINES = 400
 export const WORK_PREFIX = 'bored-manager-module-'
 const TRANSACTION_DIRECTORY = 'module-transactions'
 const TRANSACTION_VERSION = 1
@@ -693,6 +699,41 @@ function exactCatalogMatches(
   )
 }
 
+/**
+ * `host/file.zip` from a download URL, for the transcript. The whole URL is a
+ * signed-asset mouthful nobody reads; the host is the part worth seeing,
+ * because it says whether this came from a release or from codeload.
+ */
+function urlLabel(url: string): string {
+  try {
+    const parsed = new URL(url)
+    const name = decodeURIComponent(
+      parsed.pathname.slice(parsed.pathname.lastIndexOf('/') + 1)
+    )
+    return name ? `${parsed.host}/${name}` : parsed.host
+  } catch {
+    return url
+  }
+}
+
+/** Just the file name at the end of a download URL. */
+function fileLabel(url: string): string {
+  const label = urlLabel(url)
+  return label.slice(label.lastIndexOf('/') + 1)
+}
+
+/** What the grader concluded, in one line. `info` counts as passed. */
+function gradeSummary(checks: ModuleCheckItem[]): string {
+  const count = (level: ModuleCheckItem['level']): number =>
+    checks.filter((check) => check.level === level).length
+  const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
+  return [
+    `${count('pass') + count('info')} passed`,
+    plural(count('warning'), 'warning'),
+    plural(count('error'), 'error')
+  ].join(', ')
+}
+
 export class ModuleInstallerService {
   private state: ModuleInstallState = { phase: 'idle' }
   private transfer: DownloadHandle | null = null
@@ -701,6 +742,12 @@ export class ModuleInstallerService {
   private confirmation: InstallConfirmation | null = null
   /** Bumped by cancel(), so an aborted check stops reporting into the state. */
   private runId = 0
+  /**
+   * Every line of the operation in flight. `log` in the pushed state is a copy
+   * of this, so Settings shows one running transcript - resolved, downloaded,
+   * unpacked, graded, compiled - instead of whichever phase is current.
+   */
+  private transcript: string[] = []
 
   constructor(
     private readonly host: ModulesHost,
@@ -725,6 +772,30 @@ export class ModuleInstallerService {
     return this.state
   }
 
+  /**
+   * Add lines to the transcript and push it out.
+   *
+   * Trimmed from the front, not the back: a build that produced 900 lines of
+   * diagnostics ends with the ones naming what actually failed, and those are
+   * the lines someone opens the console to read.
+   */
+  private say(...lines: string[]): void {
+    const added = lines
+      .flatMap((line) => line.split(/\r?\n/))
+      .filter((line) => line.trim())
+    if (!added.length) return
+    this.transcript.push(...added)
+    if (this.transcript.length > MAX_LOG_LINES) {
+      this.transcript = this.transcript.slice(-MAX_LOG_LINES)
+    }
+    this.setState({ log: [...this.transcript] })
+  }
+
+  /** Start a fresh transcript: one per operation the user began. */
+  private resetTranscript(): void {
+    this.transcript = []
+  }
+
   private busy(): boolean {
     return ['downloading', 'extracting', 'validating', 'installing', 'building'].includes(
       this.state.phase
@@ -737,6 +808,7 @@ export class ModuleInstallerService {
     patch: Partial<ModuleInstallState> = {}
   ): ModuleInstallState {
     const safe = publicFailure(error, fallback)
+    this.say(`!! ${safe.message}`)
     return this.setState({ ...patch, phase: 'error', error: safe.message })
   }
 
@@ -1038,7 +1110,7 @@ export class ModuleInstallerService {
 
   // ---------- Inspect ----------
 
-  async checkUrl(rawUrl: string): Promise<ModuleInstallState> {
+  async checkUrl(rawUrl: string, forModuleId?: string): Promise<ModuleInstallState> {
     if (this.busy()) return this.setState({ error: 'Another module operation is running' })
     const trimmed = rawUrl.trim()
     if (!trimmed) {
@@ -1056,6 +1128,7 @@ export class ModuleInstallerService {
       })
     }
 
+    this.resetTranscript()
     try {
       this.discardWorkspace()
     } catch (error) {
@@ -1068,14 +1141,27 @@ export class ModuleInstallerService {
       this.setState({
         phase: 'downloading',
         source: trimmed,
+        moduleId: forModuleId,
         error: undefined,
         validation: undefined,
-        log: undefined,
+        log: [],
         progress: undefined
       })
+      this.say(`resolving ${repo} ...`)
       try {
         const release = await latestReleaseZip(repo, isModuleZipAsset)
         resolvedUrl = release?.url ?? (await defaultBranchZipUrl(repo))
+        if (runId === this.runId) {
+          if (!release) {
+            this.say(`${repo} has no release yet; falling back to the default branch zip`)
+          } else if (release.matched) {
+            this.say(`latest release v${release.version} -> ${fileLabel(release.url)}`)
+          } else {
+            this.say(
+              `release v${release.version} attaches no module zip; falling back to the default branch zip`
+            )
+          }
+        }
       } catch (error) {
         if (runId !== this.runId) return this.state
         const safe = new PublicError(
@@ -1083,6 +1169,7 @@ export class ModuleInstallerService {
           `Could not resolve the GitHub repository: ${redactPaths(rawMessage(error))}`,
           502
         )
+        this.say(`!! ${safe.message}`)
         return this.setState({ phase: 'error', error: safe.message })
       }
       if (runId !== this.runId) return this.state
@@ -1090,6 +1177,7 @@ export class ModuleInstallerService {
 
     const normalized = normalizeUrl(resolvedUrl)
     if ('error' in normalized) {
+      this.say(`!! ${normalized.error}`)
       return this.setState({ phase: 'error', error: normalized.error, validation: undefined })
     }
 
@@ -1103,11 +1191,13 @@ export class ModuleInstallerService {
     this.setState({
       phase: 'downloading',
       source: normalized.value,
+      moduleId: forModuleId,
       error: undefined,
       validation: undefined,
-      log: undefined,
+      log: [...this.transcript],
       progress: { receivedBytes: 0, totalBytes: null }
     })
+    this.say(`downloading ${urlLabel(normalized.value)} ...`)
 
     try {
       const transfer = downloadFile(normalized.value, archivePath, {
@@ -1123,6 +1213,7 @@ export class ModuleInstallerService {
       this.transfer = transfer
       await transfer.done
       chmodPrivate(archivePath, 0o600)
+      if (runId === this.runId) this.say(`downloaded ${statSync(archivePath).size} bytes`)
     } catch (error) {
       if (runId !== this.runId) return this.state
       let cleanupError: unknown = null
@@ -1143,6 +1234,7 @@ export class ModuleInstallerService {
         `Download failed: ${detail || 'the archive could not be downloaded'}`,
         502
       )
+      this.say(`!! ${safe.message}`)
       return this.setState({ phase: 'error', error: safe.message })
     } finally {
       this.transfer = null
@@ -1161,6 +1253,7 @@ export class ModuleInstallerService {
         validation: undefined
       })
     }
+    this.resetTranscript()
     let work: string
     try {
       work = this.createWorkspace()
@@ -1171,17 +1264,22 @@ export class ModuleInstallerService {
     this.setState({
       phase: 'extracting',
       source: 'upload',
+      // Cleared, not carried: a picked file has no row to sit under until its
+      // manifest is read, and the last operation's id would be the wrong one.
+      moduleId: undefined,
       error: undefined,
       validation: undefined,
-      log: undefined,
+      log: [],
       progress: undefined
     })
+    this.say('reading the picked file ...')
     if (!isRegularFile(path)) {
       try {
         this.discardWorkspace()
       } catch (error) {
         return this.failState(error, 'The private staging area could not be removed')
       }
+      this.say('!! The uploaded file was not saved')
       return this.setState({ phase: 'error', error: 'The uploaded file was not saved' })
     }
 
@@ -1199,6 +1297,7 @@ export class ModuleInstallerService {
       }
       return this.failState(error, 'The uploaded archive could not be staged')
     }
+    this.say(`staged ${statSync(archivePath).size} bytes`)
     return this.inspect(archivePath, runId, 'zip', true, null, null)
   }
 
@@ -1214,6 +1313,7 @@ export class ModuleInstallerService {
     if (!work) return this.setState({ phase: 'error', error: 'Private staging is no longer available' })
     const stagingDir = join(work, 'staging')
     this.setState({ phase: 'extracting' })
+    this.say('unpacking ...')
 
     let archiveSha256: string
     let root: string | null = null
@@ -1240,11 +1340,13 @@ export class ModuleInstallerService {
         `The file is not a readable module archive: ${redactPaths(rawMessage(error), [work])}`,
         400
       )
+      this.say(`!! ${safe.message}`)
       return this.setState({ phase: 'error', error: safe.message })
     }
     if (runId !== this.runId) return this.state
 
     this.setState({ phase: 'validating' })
+    this.say('checking against the module rules ...')
     let result: Awaited<ReturnType<ModuleInstallerService['validate']>>
     try {
       result = await this.validate(root, trusted, archiveSha256, sourceUrl, work)
@@ -1315,8 +1417,17 @@ export class ModuleInstallerService {
       }
     }
 
+    if (result.manifest) {
+      this.say(
+        `graded ${result.manifest.id}@${result.manifest.version}: ${gradeSummary(result.validation.checks)}`
+      )
+    }
+    if (!installable) this.say('!! The archive did not pass every check')
     return this.setState({
       phase: installable ? 'ready' : 'error',
+      // The staged manifest, not what the client asked for: the id only ever
+      // decides where Settings draws the panel, and this is the true one.
+      moduleId: result.manifest?.id ?? this.state.moduleId,
       confirmation,
       validation: result.validation,
       error: installable ? undefined : 'The archive did not pass every check'
@@ -1996,7 +2107,13 @@ export class ModuleInstallerService {
     let transaction: ActiveTransaction | null = null
     let activationFailure: ActivationFailure | null = null
 
-    this.setState({ phase: 'installing', error: undefined, log: [] })
+    this.setState({
+      phase: 'installing',
+      moduleId: id,
+      error: undefined,
+      log: [...this.transcript]
+    })
+    this.say(`copying into modules/${id} ...`)
     try {
       mkdirSync(modulesDir(), { recursive: true })
       transaction = this.beginTransaction('install', id, hadPrevious)
@@ -2014,7 +2131,8 @@ export class ModuleInstallerService {
         )
       }
 
-      this.setState({ phase: 'building', log: [`compiling ${id}@${version} candidate ...`] })
+      this.setState({ phase: 'building' })
+      this.say(`compiling ${id}@${version} ...`)
       try {
         await compileModuleAt(candidate, join(candidate, '.dist', 'main.mjs'))
       } catch (error) {
@@ -2055,6 +2173,7 @@ export class ModuleInstallerService {
         staged.source,
         staged.sourceRepo ?? undefined
       )
+      this.say('activating ...')
       const built = await this.host.reload(id)
       if (!built.ok) {
         log(`[module-installer] candidate activation failed: ${built.error}`)
@@ -2082,23 +2201,22 @@ export class ModuleInstallerService {
       }
       this.staged = null
       this.notifyListChanged()
+      if (activationFailure) this.say(...this.tailLog(activationFailure.compilerLog))
       if (rollbackError) {
         return this.failState(
           rollbackError,
-          'The module operation failed and automatic recovery could not be completed; restart the app to retry recovery',
-          { log: activationFailure ? this.tailLog(activationFailure.compilerLog) : undefined }
+          'The module operation failed and automatic recovery could not be completed; restart the app to retry recovery'
         )
       }
       if (activationFailure) {
-        return this.setState({
-          phase: 'error',
-          error: hadPrevious
-            ? 'The candidate could not start; the previous module and all of its state were restored'
-            : 'The candidate could not start; no module or module-owned state was installed',
-          log: this.tailLog(activationFailure.compilerLog)
-        })
+        const message = hadPrevious
+          ? 'The candidate could not start; the previous module and all of its state were restored'
+          : 'The candidate could not start; no module or module-owned state was installed'
+        this.say(`!! ${message}`)
+        return this.setState({ phase: 'error', error: message })
       }
       const safe = publicFailure(error, 'The module could not be installed; the previous state was restored')
+      this.say(`!! ${safe.message}`)
       return this.setState({ phase: 'error', error: safe.message })
     }
 
@@ -2116,12 +2234,13 @@ export class ModuleInstallerService {
     }
 
     this.notifyListChanged()
+    this.say(`${id}@${version} compiled and running - no restart needed.`)
     return this.setState({
       phase: 'done',
       error: undefined,
       progress: undefined,
       validation: undefined,
-      log: this.tailLog(`${id}@${version} compiled and running - no restart needed.`)
+      log: [...this.transcript]
     })
   }
 
@@ -2145,6 +2264,7 @@ export class ModuleInstallerService {
     if (!existsSync(target)) {
       return this.setState({ phase: 'error', error: `Module "${id}" is not installed` })
     }
+    this.resetTranscript()
     try {
       this.discardWorkspace()
     } catch (error) {
@@ -2154,10 +2274,12 @@ export class ModuleInstallerService {
     this.setState({
       phase: 'installing',
       source: id,
+      moduleId: id,
       error: undefined,
       validation: undefined,
       log: []
     })
+    this.say(`removing modules/${id} ...`)
     let transaction: ActiveTransaction | null = null
     try {
       transaction = this.beginTransaction('uninstall', id, true)
@@ -2191,6 +2313,7 @@ export class ModuleInstallerService {
         )
       }
       const safe = publicFailure(error, 'The module could not be removed; its previous state was restored')
+      this.say(`!! ${safe.message}`)
       return this.setState({ phase: 'error', error: safe.message })
     }
 
@@ -2204,6 +2327,7 @@ export class ModuleInstallerService {
       )
     }
     this.notifyListChanged()
+    this.say(`${id} removed.`)
     return this.setState({ phase: 'done', error: undefined, source: id })
   }
 
@@ -2221,9 +2345,11 @@ export class ModuleInstallerService {
         'The private staging area could not be removed; retry discard after the transfer stops'
       )
     }
+    this.resetTranscript()
     return this.setState({
       phase: 'idle',
       source: undefined,
+      moduleId: undefined,
       progress: undefined,
       validation: undefined,
       log: undefined,

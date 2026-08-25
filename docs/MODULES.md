@@ -60,17 +60,18 @@ Every one of those transitions goes through the same deactivation, in this order
 
 Uninstalling does that **before** it deletes anything, and updating does it before the old folder is moved aside — otherwise a poll tick would land in the middle of the swap. The one thing that survives is a PTY opened from a `terminal` block: it belongs to the terminal pool, like a tab on the Terminals page, and closing it is the user's call.
 
-## Three ways to install
+## Four ways to install
 
-Settings → **Modules** accepts the same three kinds of source as the app updater:
+Settings → **Modules** accepts the same three kinds of source as the app updater, plus a list it ships with:
 
-1. **`owner/repo` or a GitHub repo URL** — latest release zip, or the default-branch source zip if there is no release.
-2. **A zip URL** (`https://…/*.zip`).
-3. **A file** picked in the browser (`POST /api/modules/check-file`).
+1. **The list in the app** — pick a module from Official & catalog modules and press Install. No typing; it resolves to (2) or to the catalog's reviewed archive. See [The list Settings offers](#the-list-settings-offers).
+2. **`owner/repo` or a GitHub repo URL** — latest release zip, or the default-branch source zip if there is no release.
+3. **A zip URL** (`https://…/*.zip`).
+4. **A file** picked in the browser (`POST /api/modules/check-file`).
 
-The catalog (below) is (1) with a reviewed hash. Pasting a URL or picking a file is the same pipeline afterwards: download to the OS temp folder, unpack, grade, then copy into `modules/<id>/` and compile. Nothing is written into the app folder before you have seen the checks.
+The catalog (below) is (2) with a reviewed hash. Whichever one starts it, the rest is the same pipeline: download to the OS temp folder, unpack, grade, then copy into `modules/<id>/` and compile. Nothing is written into the app folder before you have seen the checks.
 
-> The default-branch fallback in (1) only works when the repository *is* the module — `module.json` at its root, or in a single directory inside the archive. A repository laid out like the first-party module repositories (the module in `<id>/`, alongside `shared/`, `vendor/`, `tests/` and `scripts/`) has no root the installer can find, so it needs a **published release** with the module zip attached. That is why the list below shows such a repository as having nothing to install rather than offering a button that could only fail.
+> The default-branch fallback in (2) only works when the repository *is* the module — `module.json` at its root, or in a single directory inside the archive. A repository laid out like the first-party module repositories (the module in `<id>/`, alongside `shared/`, `vendor/`, `tests/` and `scripts/`) has no root the installer can find, so it needs a **published release** with the module zip attached. That is why the list below shows such a repository as having nothing to install rather than offering a button that could only fail.
 
 Dev: drop the folder in `modules/` yourself and Reload. `npm run modules:pack -- <path>` builds a zip the installer will accept.
 
@@ -97,7 +98,38 @@ Nothing here runs on its own. Opening Settings reads only what is already cached
 
 Which version is installed is read when the answer is assembled rather than stored with it, so a module installed a second ago already reads as up to date without spending a request to discover it.
 
-Dev: drop the folder in `modules/` yourself and Reload. `npm run modules:pack -- <path>` builds a zip the installer will accept.
+## Updating a module where it is listed
+
+Every installed module's row carries an **Update** button next to Uninstall. It is **always rendered**, and dimmed when there is nothing to update to, with the reason as its tooltip:
+
+| The row is dimmed because | The tooltip says |
+|---|---|
+| another module operation is running | `Another module operation is running` |
+| neither list names it and no repository was recorded at install time | `The app does not know where this module came from - install it from a repository once and it will` |
+| nothing has asked its repository yet | `Not checked yet - press Check for updates` |
+| the repository has published nothing | `<owner/repo> has no release yet` |
+| the installed version is the newest release | `<version> is the latest release` |
+| that one repository could not be read | whatever GitHub said |
+| the newest release needs a newer app | `Needs Bored Manager <min>+ (this is <app>)` |
+
+A button that disappears when it cannot be used is a button nobody can ask a question about: a module nobody has checked and a module that genuinely has no release would look identical. Dimmed with a reason, they do not.
+
+When it can be pressed it names the version — **Update to 2.3.7** — and pressing it starts exactly the check/grade/install pipeline a pasted URL starts. It does not install anything on its own; the checks come first, in the same panel.
+
+### The panel, and where it appears
+
+One panel, under the row the operation is about — not at the foot of the card, which is somewhere else entirely once the list is long enough to scroll. It holds, in order:
+
+1. the phase and a progress bar, while work is running;
+2. a **collapsed console** headed `Console (12 lines)`, holding the whole transcript of the operation;
+3. the checks table, once the archive has been graded;
+4. **Install** and **Discard**.
+
+The transcript is one running account rather than whichever phase is current — `resolving owner/repo` → the release it picked → `downloading …` → `downloaded N bytes` → `unpacking …` → `checking against the module rules …` → `graded <id>@<version>: N passed, M warnings, K errors` → `copying into modules/<id> …` → `compiling …` → `activating …` → `<id>@<version> compiled and running`. Failures are prefixed `!!`. It is capped at the last 400 lines, trimmed from the front, and it starts empty for each new operation.
+
+It stays **collapsed on failure**. The error already has an alert of its own directly above it; unrolling four hundred lines of compiler output to repeat that would bury the sentence saying what to do. The summary changes to `Console (12 lines) - see what failed` instead.
+
+Which module the panel belongs to is `ModuleInstallState.moduleId`: the row whose Update button was pressed, then the id in the staged manifest as soon as that can be read. It decides **placement only** — what is installed is decided by the staged manifest and the one-use confirmation token, never by an id a client sent. An operation with no row to sit under (the manual URL box, or a picked file before its manifest is readable) draws the same panel at the foot of the card.
 
 ## Catalog and trust
 

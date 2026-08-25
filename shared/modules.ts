@@ -286,6 +286,18 @@ export interface ModuleRecoveryFailure {
 
 export interface ModuleInstallState {
   phase: ModuleInstallPhase
+  /**
+   * Which module this operation is about, as early as it is known: the id of
+   * the row whose Update button was pressed, then the id in the staged
+   * manifest once that has been read. Settings anchors the progress bar and
+   * console under that module's own row; absent - the manual URL box, or a
+   * picked file before its manifest is readable - the panel falls back to the
+   * bottom of the card.
+   *
+   * Placement only. What is actually installed is decided by the staged
+   * manifest and the confirmation token, never by this.
+   */
+  moduleId?: string
   /** Archive being inspected: a URL or the path of the picked file. */
   source?: string
   progress?: { receivedBytes: number; totalBytes: number | null }
@@ -295,7 +307,13 @@ export interface ModuleInstallState {
     token: string
     expiresAt: number
   }
-  /** Tail of the build output while phase is 'building'. */
+  /**
+   * Running transcript of the whole operation, oldest line first, capped at
+   * the last MAX_LOG_LINES. Appended to across every phase rather than
+   * replaced per phase: what makes this worth showing is the sequence -
+   * resolved, downloaded, unpacked, graded, compiled - not whichever single
+   * step happens to be running when someone looks.
+   */
   log?: string[]
   /**
    * What the last recovery pass could not finish. Non-empty means every

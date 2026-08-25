@@ -2,7 +2,6 @@ import * as React from 'react'
 import {
   AlertTriangle,
   CloudDownload,
-  Download,
   FileText,
   FolderOpen,
   Loader2,
@@ -10,8 +9,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Store,
-  Trash2,
-  XCircle
+  Trash2
 } from 'lucide-react'
 import type { ModuleInstallState, ModuleDirectory, ModuleDescriptor } from '@shared/modules'
 import { api } from '@/lib/api'
@@ -22,17 +20,12 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Input } from '@/components/ui/input'
-import { Progress } from '@/components/ui/progress'
 import { Switch } from '@/components/ui/switch'
 import { errorMessage } from '@/lib/utils'
 import { FilePickerButton, timeLabel } from './shared'
-import { ModuleChecks } from './module-checks'
-import {
-  ModuleDetailsDialog,
-  ModuleListingRow,
-  moduleProgressLabel,
-  moduleProgressPct
-} from './module-catalog'
+import { ModuleInstallConsole } from './module-console'
+import { ModuleUpdateButton, moduleUpdateOffer } from './module-update-button'
+import { ModuleDetailsDialog, ModuleListingRow } from './module-catalog'
 
 /**
  * Managing what is installed. A module is a folder the host compiles at
@@ -91,8 +84,54 @@ function ModulesCard(): React.JSX.Element {
   const needsConfirm = validation?.status === 'warning'
   const hasUnverifiedSource = validation?.checks.some((c) => c.id === 'unverified-source') ?? false
 
-  const doCheckUrl = async (target?: string): Promise<void> => {
-    const next = await api.modules.checkUrl(target ?? url.trim())
+  const listingById = React.useMemo(
+    () => new Map((directory?.listings ?? []).map((l) => [l.id, l])),
+    [directory]
+  )
+  const installedIds = React.useMemo(
+    () => new Set(modules.map((m) => m.manifest.id)),
+    [modules]
+  )
+
+  /**
+   * Where the one progress panel goes.
+   *
+   * The installer names the module as soon as it knows it - the row whose
+   * Update button was pressed, then the id in the staged manifest - so the
+   * panel can sit under that row instead of at the foot of a card the user
+   * has scrolled away from. It is deliberately one panel and one place: a
+   * module that is both installed and listed below would otherwise draw two
+   * of them, so the installed row wins and the listing row stays quiet.
+   */
+  // Blocked recovery is not an operation in flight: its own panel above owns
+  // that situation, and drawing an empty console under it says nothing.
+  const active =
+    !!state &&
+    !state.recoveryFailures?.length &&
+    (busy || ready || !!validation || state.phase === 'error')
+  const anchorId = state?.moduleId ?? null
+  const anchored =
+    active && anchorId != null && (installedIds.has(anchorId) || listingById.has(anchorId))
+      ? anchorId
+      : null
+  const consoleInInstalledRow = (id: string): boolean => anchored === id && installedIds.has(id)
+  const consoleInListingRow = (id: string): boolean => anchored === id && !installedIds.has(id)
+
+  const onConsoleInstall = (): void => {
+    if (hasUnverifiedSource) setConfirmUnverified(true)
+    else if (needsConfirm) setConfirmInstall(true)
+    else void doInstall()
+  }
+  const onConsoleDiscard = (): void => {
+    void api.modules.cancel().then(setState)
+    setUrl('')
+  }
+
+  // `forModuleId` only says which row the progress panel belongs under. What
+  // gets installed is still decided by the archive's own manifest and the
+  // confirmation token, exactly as it is for the manual URL box below.
+  const doCheckUrl = async (target?: string, forModuleId?: string): Promise<void> => {
+    const next = await api.modules.checkUrl(target ?? url.trim(), forModuleId)
     setState(next)
     if (next.error) showNotice('error', next.error)
   }
@@ -292,7 +331,7 @@ function ModulesCard(): React.JSX.Element {
         {/* Installed modules */}
         <div className="divide-y divide-border rounded-md border border-border">
           {modules.map((m) => (
-            <div key={m.manifest.id} className="p-2.5">
+            <div key={m.manifest.id} data-module-row={m.manifest.id} className="p-2.5">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="text-sm font-medium">{m.manifest.name}</span>
                 <span className="mono text-xs text-muted-foreground">{m.state.version}</span>
@@ -356,6 +395,15 @@ function ModulesCard(): React.JSX.Element {
                 >
                   <ShieldCheck className="size-3" /> Verify
                 </Button>
+                <ModuleUpdateButton
+                  offer={moduleUpdateOffer(
+                    listingById.get(m.manifest.id),
+                    m,
+                    appVersion,
+                    busy
+                  )}
+                  onUpdate={(source) => void doCheckUrl(source, m.manifest.id)}
+                />
                 <Button
                   size="sm"
                   variant="secondary"
@@ -365,6 +413,13 @@ function ModulesCard(): React.JSX.Element {
                   <Trash2 className="size-3" /> Uninstall
                 </Button>
               </div>
+              {consoleInInstalledRow(m.manifest.id) && state && (
+                <ModuleInstallConsole
+                  state={state}
+                  onInstall={onConsoleInstall}
+                  onDiscard={onConsoleDiscard}
+                />
+              )}
             </div>
           ))}
           {modules.length === 0 && (
@@ -429,16 +484,26 @@ function ModulesCard(): React.JSX.Element {
           </div>
           <div className="divide-y divide-border rounded-md border border-border">
             {(directory?.listings ?? []).map((listing) => (
-              <ModuleListingRow
-                key={listing.id}
-                listing={listing}
-                installedVersion={
-                  modules.find((m) => m.manifest.id === listing.id)?.state.version ?? null
-                }
-                appVersion={appVersion}
-                busy={busy}
-                onInstall={(target) => void doCheckUrl(target)}
-              />
+              <div key={listing.id} data-listing-row={listing.id}>
+                <ModuleListingRow
+                  listing={listing}
+                  installedVersion={
+                    modules.find((m) => m.manifest.id === listing.id)?.state.version ?? null
+                  }
+                  appVersion={appVersion}
+                  busy={busy}
+                  onInstall={(target) => void doCheckUrl(target, listing.id)}
+                />
+                {consoleInListingRow(listing.id) && state && (
+                  <div className="px-2.5 pb-2.5">
+                    <ModuleInstallConsole
+                      state={state}
+                      onInstall={onConsoleInstall}
+                      onDiscard={onConsoleDiscard}
+                    />
+                  </div>
+                )}
+              </div>
             ))}
             {directory != null && directory.listings.length === 0 && (
               <div className="p-2.5 text-xs text-muted-foreground">
@@ -487,58 +552,17 @@ function ModulesCard(): React.JSX.Element {
           </div>
         </div>
 
-        {busy && state && (
-          <div className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/50 p-2.5 text-xs">
-            <span>{moduleProgressLabel(state)}</span>
-            <Progress value={moduleProgressPct(state)} aria-label="Install progress" />
-          </div>
-        )}
-
-        {!!state?.log?.length && (
-          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-2 text-[0.65rem] leading-relaxed text-muted-foreground">
-            {state.log.join('\n')}
-          </pre>
-        )}
-
-        {state?.phase === 'error' && !validation && !state.recoveryFailures?.length && state.error && (
-          <Alert variant="destructive">
-            <XCircle aria-hidden />
-            <AlertDescription className="break-words">{state.error}</AlertDescription>
-          </Alert>
-        )}
-
-        {validation && !busy && <ModuleChecks validation={validation} />}
-
         {/*
-          Hidden while an unrecoverable transaction is blocking everything: its
-          own panel above owns the way out, and this row's Discard means
-          something else entirely (throw away the module being inspected).
+          The same panel as the rows above draw, for the operations that have
+          no row to sit under: the manual URL box, and a picked file until its
+          manifest has been read far enough to name a module.
         */}
-        {!state?.recoveryFailures?.length && (ready || validation || state?.phase === 'error') && !busy && (
-          <div className="flex flex-wrap gap-2">
-            {ready && (
-              <Button
-                variant={needsConfirm ? 'destructive' : 'default'}
-                onClick={() => {
-                  if (hasUnverifiedSource) setConfirmUnverified(true)
-                  else if (needsConfirm) setConfirmInstall(true)
-                  else void doInstall()
-                }}
-              >
-                <Download className="size-3.5" />
-                {validation?.kind === 'new' ? 'Install module' : 'Overwrite installed module'}
-              </Button>
-            )}
-            <Button
-              variant="secondary"
-              onClick={() => {
-                void api.modules.cancel().then(setState)
-                setUrl('')
-              }}
-            >
-              <Trash2 className="size-3.5" /> Discard
-            </Button>
-          </div>
+        {active && anchored === null && state && (
+          <ModuleInstallConsole
+            state={state}
+            onInstall={onConsoleInstall}
+            onDiscard={onConsoleDiscard}
+          />
         )}
       </CardContent>
 

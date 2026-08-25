@@ -1314,7 +1314,16 @@ export function registerRpc(
   rpc.registerHandler('modules:installState', () => moduleInstaller.getState())
   rpc.registerHandler(
     'modules:checkUrl',
-    (url: unknown) => moduleInstaller.checkUrl(validateModuleSource(url)),
+    // The second argument only says which row Settings should draw the
+    // progress panel under. What gets installed is decided by the staged
+    // manifest and the confirmation token, so a wrong id here misplaces a
+    // panel and nothing else - but it is still validated, because it reaches
+    // the client again inside the pushed state.
+    (url: unknown, forModuleId: unknown) =>
+      moduleInstaller.checkUrl(
+        validateModuleSource(url),
+        forModuleId == null ? undefined : validateModuleId(forModuleId)
+      ),
     { resources: ['modules'] }
   )
   rpc.registerHandler(

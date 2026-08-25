@@ -21,6 +21,7 @@ import type {
 import { MODULE_API_VERSION } from '@shared/modules'
 import {
   cleanupStaleModuleWorkspaces,
+  MAX_LOG_LINES,
   ModuleInstallerService,
   WORK_PREFIX
 } from '../../../server/services/module-installer'
@@ -46,7 +47,16 @@ const serviceMocks = vi.hoisted(() => ({
   archiveTree: '',
   extractZip: vi.fn(),
   compileModuleAt: vi.fn(),
-  getCatalog: vi.fn()
+  getCatalog: vi.fn(),
+  downloadFile: vi.fn()
+}))
+
+// Only the transfer itself is faked. `assertSafeDownloadUrl`, `findArchiveRoot`
+// and the allowed-host list stay real, because those are what decide whether a
+// URL is one the installer should have followed at all.
+vi.mock('../../../server/services/download', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../server/services/download')>()),
+  downloadFile: serviceMocks.downloadFile
 }))
 
 vi.mock('../../../server/services/zip', () => ({
@@ -1066,6 +1076,214 @@ describe.sequential('ModuleInstaller recovery that cannot finish', () => {
     expect(existsSync(paths.backup)).toBe(false)
     expect(existsSync(paths.journal)).toBe(false)
     expect(service.getState().recoveryFailures).toBeUndefined()
+  })
+})
+
+/**
+ * What Settings shows in its collapsed console. The transcript is one running
+ * account of the whole operation rather than whichever phase happens to be
+ * current: the sequence - resolved, downloaded, unpacked, graded, compiled -
+ * is the part worth reading, and a `log` replaced per phase threw all of it
+ * away on every step.
+ */
+describe.sequential('the installer transcript', () => {
+  const id = 'fixture-module'
+  let temp: TestTempDir
+
+  beforeEach(() => {
+    temp = createTestTempDir('module-installer-transcript')
+    vi.stubEnv('BM_APP_ROOT', temp.path)
+    resetStoreCacheForTests()
+    writeFileSync(
+      join(temp.path, 'package.json'),
+      JSON.stringify({ name: 'bored-manager', version: '0.4.2' }),
+      'utf8'
+    )
+    serviceMocks.extractZip.mockImplementation(async (_archive: string, destination: string) => {
+      cpSync(serviceMocks.archiveTree, destination, { recursive: true })
+    })
+    serviceMocks.compileModuleAt.mockImplementation(async (_root: string, outfile: string) => {
+      mkdirSync(dirname(outfile), { recursive: true })
+      writeFileSync(outfile, 'export default () => ({ dispose() {} })\n', 'utf8')
+    })
+    serviceMocks.getCatalog.mockResolvedValue({
+      entries: [],
+      sourceRepo: 'owner/repo',
+      sourceUrl: 'https://raw.githubusercontent.com/owner/repo/main/registry/modules.json',
+      fetchedAt: Date.now(),
+      stale: false
+    } satisfies ModuleCatalog)
+    serviceMocks.downloadFile.mockImplementation((_url: string, dest: string) => ({
+      abort: () => {},
+      done: (async () => {
+        writeFileSync(dest, 'downloaded archive bytes', 'utf8')
+      })()
+    }))
+  })
+
+  afterEach(() => {
+    resetStoreCacheForTests()
+    temp.cleanup()
+    vi.clearAllMocks()
+  })
+
+  /** A fixture archive on disk plus the service that will grade it. */
+  function fixture(version = '2.0.0') {
+    const archiveTree = join(temp.path, 'fixture-archive')
+    writeModuleTree(archiveTree, id, version, 'candidate-code')
+    serviceMocks.archiveTree = archiveTree
+    const host = new FakeModulesHost()
+    const pushed: ModuleInstallState[] = []
+    const service = new ModuleInstallerService(
+      asHost(host),
+      (s) => pushed.push(s),
+      () => {},
+      () => 'owner/repo'
+    )
+    return { host, service, pushed }
+  }
+
+  it('keeps every phase of one operation, in the order they happened', async () => {
+    const { service } = fixture()
+    const upload = join(temp.path, 'upload.zip')
+    writeFileSync(upload, 'test archive bytes', 'utf8')
+
+    const checked = await service.checkFile(upload)
+    expect(checked).toMatchObject({ phase: 'ready' })
+    const done = await service.install(checked.confirmation?.token)
+    expect(done).toMatchObject({ phase: 'done' })
+
+    const log = done.log ?? []
+    const said = (needle: string): number => log.findIndex((line) => line.includes(needle))
+    const order = [
+      'reading the picked file',
+      'staged ',
+      'unpacking',
+      'checking against the module rules',
+      `graded ${id}@2.0.0:`,
+      `copying into modules/${id}`,
+      `compiling ${id}@2.0.0`,
+      'activating',
+      `${id}@2.0.0 compiled and running`
+    ].map(said)
+
+    expect(order.every((at) => at >= 0)).toBe(true)
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    // The grade line carries the verdict, not just the fact that it ran.
+    expect(log.some((line) => /^graded .+: \d+ passed, \d+ warnings?, \d+ errors?$/.test(line)))
+      .toBe(true)
+  })
+
+  it('never shortens the transcript while one operation is running', async () => {
+    const { service, pushed } = fixture()
+    const upload = join(temp.path, 'upload.zip')
+    writeFileSync(upload, 'test archive bytes', 'utf8')
+
+    const checked = await service.checkFile(upload)
+    await service.install(checked.confirmation?.token)
+
+    const lengths = pushed.map((s) => s.log?.length ?? 0)
+    expect(lengths.at(-1)).toBeGreaterThan(5)
+    for (const [i, length] of lengths.entries()) {
+      if (i > 0) expect(length).toBeGreaterThanOrEqual(lengths[i - 1])
+    }
+  })
+
+  it('starts a fresh transcript for the next operation rather than appending to it', async () => {
+    const { service } = fixture()
+    const upload = join(temp.path, 'upload.zip')
+    writeFileSync(upload, 'test archive bytes', 'utf8')
+
+    const first = await service.checkFile(upload)
+    const firstLength = first.log?.length ?? 0
+    expect(firstLength).toBeGreaterThan(0)
+
+    const second = await service.checkFile(upload)
+    expect(second.log?.length).toBe(firstLength)
+  })
+
+  it('says what failed, and leaves the failure as the last thing in the transcript', async () => {
+    const { host, service } = fixture()
+    host.reloadHandler = async () => ({ ok: false, error: 'candidate exploded on import' })
+    const upload = join(temp.path, 'upload.zip')
+    writeFileSync(upload, 'test archive bytes', 'utf8')
+
+    const checked = await service.checkFile(upload)
+    const failed = await service.install(checked.confirmation?.token)
+
+    expect(failed).toMatchObject({ phase: 'error' })
+    const log = failed.log ?? []
+    expect(log.some((line) => line.includes('candidate exploded on import'))).toBe(true)
+    expect(log.at(-1)).toMatch(/^!! /)
+    // Still the same transcript: the download and the grade are still in it.
+    expect(log.some((line) => line.includes('unpacking'))).toBe(true)
+  })
+
+  it('names the module from the staged manifest, whatever the client asked for', async () => {
+    const { service } = fixture()
+
+    const checked = await service.checkUrl(
+      'https://github.com/owner/repo/releases/download/v2.0.0/fixture-module-2.0.0.zip',
+      'some-other-module'
+    )
+
+    expect(checked).toMatchObject({ phase: 'ready', moduleId: id })
+    expect(checked.log?.[0]).toMatch(/^downloading github\.com\/fixture-module-2\.0\.0\.zip/)
+    expect(checked.log?.some((line) => /^downloaded \d+ bytes$/.test(line))).toBe(true)
+  })
+
+  it('carries the id the client asked for until the manifest can correct it', async () => {
+    const { service, pushed } = fixture()
+
+    await service.checkUrl(
+      'https://github.com/owner/repo/releases/download/v2.0.0/fixture-module-2.0.0.zip',
+      'some-other-module'
+    )
+
+    // The panel has to be anchored from the first frame, or it jumps rows
+    // halfway through the download.
+    expect(pushed[0]).toMatchObject({ phase: 'downloading', moduleId: 'some-other-module' })
+    expect(pushed.at(-1)).toMatchObject({ moduleId: id })
+  })
+
+  it('forgets which module a finished operation was about when it is discarded', async () => {
+    const { service } = fixture()
+    const upload = join(temp.path, 'upload.zip')
+    writeFileSync(upload, 'test archive bytes', 'utf8')
+
+    await service.checkFile(upload)
+    const idle = service.cancel()
+
+    expect(idle).toMatchObject({ phase: 'idle', moduleId: undefined, log: undefined })
+  })
+
+  /**
+   * Reached through the seam rather than through an install, because nothing a
+   * user can do produces four hundred lines: the one unbounded source is a
+   * compiler's diagnostics, and those are cut to 2000 characters by
+   * `redactPaths` long before the transcript sees them. The cap is a backstop,
+   * and which end it trims from is the part that matters - the newest line is
+   * the one someone opens the console to read.
+   */
+  it('keeps the newest lines when it has to drop some', () => {
+    const { service } = fixture()
+    const internal = service as unknown as { say(...lines: string[]): void }
+
+    for (let i = 0; i < MAX_LOG_LINES + 50; i++) internal.say(`line ${i}`)
+
+    const log = service.getState().log ?? []
+    expect(log).toHaveLength(MAX_LOG_LINES)
+    expect(log.at(-1)).toBe(`line ${MAX_LOG_LINES + 49}`)
+    expect(log[0]).toBe('line 50')
+  })
+
+  it('drops blank lines rather than padding the console with them', () => {
+    const { service } = fixture()
+    const internal = service as unknown as { say(...lines: string[]): void }
+
+    internal.say('first', '   ', '', 'second\n\nthird')
+
+    expect(service.getState().log).toEqual(['first', 'second', 'third'])
   })
 })
 

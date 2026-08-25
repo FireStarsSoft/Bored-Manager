@@ -186,7 +186,8 @@ export function createWsApi(client: WsClient): Api {
       verify: (id: string) => invoke<ModuleDescriptor[]>('modules:verify', id),
       reload: (id: string) => invoke<{ ok: true } | { ok: false; error: string }>('modules:reload', id),
       installState: () => invoke<ModuleInstallState>('modules:installState'),
-      checkUrl: (url: string) => invoke<ModuleInstallState>('modules:checkUrl', url),
+      checkUrl: (url: string, forModuleId?: string) =>
+        invoke<ModuleInstallState>('modules:checkUrl', url, forModuleId),
       checkFile: (file: File) => postFile<ModuleInstallState>('/api/modules/check-file', file),
       install: (confirmationToken: string) =>
         invoke<ModuleInstallState>('modules:install', confirmationToken),

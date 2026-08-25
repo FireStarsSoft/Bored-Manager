@@ -6,7 +6,7 @@ import {
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
-import type { ModuleManifest } from '@shared/modules'
+import type { ModuleManifest, ModuleStreamHandle } from '@shared/modules'
 import {
   moduleFolderHash,
   ModulesHost,
@@ -978,5 +978,118 @@ describe('init: where a module came from', () => {
 
     expect(host.list()[0]?.state.source).toBe('zip')
     expect(host.list()[0]?.integrity).toBe('ok')
+  })
+})
+
+
+/**
+ * Deactivating a module has to say, truthfully, whether the module cleaned up
+ * after itself - the line is written as "a bug in the module", and a module
+ * author reading it will go looking for a leak that is not there.
+ */
+describe('what counts as a command the module left running', () => {
+  interface FakeStream {
+    handle: ModuleStreamHandle & { pid: number }
+    kills: number
+    /** Let the fake process actually die, the way a signalled one does: later. */
+    exit(): void
+  }
+
+  function fakeStream(): FakeStream {
+    const exits: Array<(code: number | null) => void> = []
+    const state = {
+      kills: 0,
+      exit(): void {
+        for (const cb of exits) cb(0)
+      },
+      handle: {
+        pid: 4242,
+        write: vi.fn(),
+        // A real kill() signals the process; the exit arrives on a later tick.
+        // Firing onExit synchronously here would test something that cannot
+        // happen and hide the bug this is about.
+        kill: (): void => {
+          state.kills++
+        },
+        onData: vi.fn(),
+        onExit: (cb: (code: number | null) => void): void => {
+          exits.push(cb)
+        }
+      }
+    }
+    return state
+  }
+
+  async function runWithStream(source: string): Promise<{ logs: string[]; stream: FakeStream }> {
+    writeModule()
+    compileAs(source)
+    const stream = fakeStream()
+    const logs: string[] = []
+    const manager = {
+      connected: true,
+      status: () => ({ connected: true }),
+      exec: vi.fn(),
+      execSudo: vi.fn(),
+      stream: vi.fn(async () => stream.handle),
+      streamSudo: vi.fn()
+    }
+    const runtimes = new Map([
+      ['local', { id: 'local', manager: manager as never, history: { add: vi.fn() } as never }]
+    ])
+    const host = new ModulesHost(
+      { add: vi.fn() } as never,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      (line: string) => logs.push(line),
+      (machineId: string) => runtimes.get(machineId),
+      () => [...runtimes.keys()]
+    )
+    host.init([])
+    host.configure(DEFAULT_SETTINGS, new Map())
+    await host.apply()
+    // The module asked for the stream in activate(); let that promise land, so
+    // the module is holding a handle by the time it is asked to stop.
+    await (globalThis as Record<string, unknown>)['__moduleStream']
+    await host.setEnabled('race-module', false)
+    delete (globalThis as Record<string, unknown>)['__moduleStream']
+    return { logs, stream }
+  }
+
+  const leaked = (logs: string[]): string[] =>
+    logs.filter((line) => line.includes('still running after dispose'))
+
+  /**
+   * The case that matters. kill() signals; the exit that drops the stream from
+   * the host's set is a tick away, so the stream is still in that set at the
+   * moment deactivation counts it. Counting it as leaked blames every module
+   * that streams anything - which is to say, the well-behaved ones.
+   */
+  it('does not blame a module for a stream it killed in dispose()', async () => {
+    const { logs, stream } = await runWithStream(`
+      export default (ctx) => {
+        let handle = null
+        globalThis.__moduleStream = ctx.stream("nvidia-smi -lms 1000").then((h) => { handle = h })
+        return { dispose() { handle?.kill() } }
+      }
+    `)
+
+    expect(stream.kills).toBeGreaterThanOrEqual(1)
+    expect(leaked(logs)).toEqual([])
+  })
+
+  /** And the check keeps its teeth for a module that really did walk away. */
+  it('still reports a stream nobody asked to stop, and kills it', async () => {
+    const { logs, stream } = await runWithStream(`
+      export default (ctx) => {
+        globalThis.__moduleStream = ctx.stream("tail -f /var/log/syslog")
+        return { dispose() {} }
+      }
+    `)
+
+    expect(leaked(logs)).toEqual([
+      'module race-module on local: 1 command(s) still running after dispose() - killing them'
+    ])
+    expect(stream.kills).toBe(1)
   })
 })

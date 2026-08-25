@@ -371,6 +371,19 @@ const LEGACY_MACHINE_ID = 'legacy'
  * cooperation - which is the whole point, since a module that is being
  * switched off is not necessarily one that behaves.
  */
+/**
+ * A command a module started, and whether the module has asked for it to stop.
+ *
+ * The flag is the difference between "left running" and "dying": kill() only
+ * signals the process, and the exit that drops the stream from `Live.streams`
+ * arrives a tick later - so a module that killed its stream in `dispose()` is
+ * still holding one at the moment deactivation counts them.
+ */
+interface TrackedStream {
+  handle: ModuleStreamHandle
+  killed: boolean
+}
+
 interface Live {
   machineId: string
   runtime: ModuleMachineRuntime
@@ -380,7 +393,7 @@ interface Live {
   /** Every poller `ctx.createPoller` handed out; the ones still ticking are stopped if `dispose()` did not. */
   pollers: Set<Poller>
   /** Commands started through `ctx.stream` that are still running - each drops out when it exits. */
-  streams: Set<ModuleStreamHandle>
+  streams: Set<TrackedStream>
   /** Callbacks registered through `ctx.onConfigChange`, notified by any instance's `configSet`. */
   configListeners: Set<(value: unknown) => void>
   /**
@@ -1539,18 +1552,24 @@ export class ModulesHost {
         }
       }
     }
-    if (live.streams.size > 0) {
+    // Same rule as the pollers above, and for the same reason: a module that
+    // killed its stream in `dispose()` has done what it was asked to. Its
+    // stream is still in this set only because the exit that removes it is a
+    // tick behind the signal, and blaming that would blame every module that
+    // streams anything.
+    const abandoned = [...live.streams].filter((stream) => !stream.killed)
+    live.streams.clear()
+    if (abandoned.length > 0) {
       this.logger(
-        `module ${id} on ${live.machineId}: ${live.streams.size} command(s) still running after dispose() - killing them`
+        `module ${id} on ${live.machineId}: ${abandoned.length} command(s) still running after dispose() - killing them`
       )
-      for (const stream of live.streams) {
+      for (const stream of abandoned) {
         try {
-          stream.kill()
+          stream.handle.kill()
         } catch {
           /* the target may have ended it already */
         }
       }
-      live.streams.clear()
     }
   }
 
@@ -2095,12 +2114,19 @@ export class ModulesHost {
       handle.kill()
       throw new Error('module was stopped before the command started')
     }
+    const tracked: TrackedStream = { handle, killed: false }
     const wrapped: ModuleStreamHandle = {
       write: (data) => {
         if (live.revoked) throw new Error('module stream is no longer running')
         handle.write(data)
       },
-      kill: () => handle.kill(),
+      // No `revoked` guard: killing a command is the one thing a module should
+      // still be able to do on its way out, and it is what marks this stream
+      // as dying rather than abandoned.
+      kill: () => {
+        tracked.killed = true
+        handle.kill()
+      },
       onData: (callback) => {
         if (live.revoked) throw new Error('module stream is no longer running')
         handle.onData(callback)
@@ -2110,8 +2136,8 @@ export class ModulesHost {
         handle.onExit(callback)
       }
     }
-    live.streams.add(wrapped)
-    handle.onExit(() => live.streams.delete(wrapped))
+    live.streams.add(tracked)
+    handle.onExit(() => live.streams.delete(tracked))
     return wrapped
   }
 

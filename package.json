@@ -1,7 +1,7 @@
 {
   "name": "bored-manager",
-  "version": "0.4.2",
-  "description": "Bored Manager - web UI for Linux system processes, network, disk, sensors and packages - local or remote over SSH - with GPU, containers (Docker/Incus), systemd fleets, BMC and OpenWRT as first-party modules you install",
+  "version": "0.4.3",
+  "description": "Bored Manager - web UI for a Linux machine, local or remote over SSH: an Overview of what it is doing, its packages and a terminal - with processes, network, disk, sensors, GPU, containers (Docker/Incus), systemd fleets, BMC and OpenWRT as first-party modules you install",
   "type": "module",
   "private": true,
   "scripts": {

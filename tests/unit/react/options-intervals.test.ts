@@ -39,12 +39,15 @@ describe('extraIntervalGroups', () => {
     expect(extras).toHaveLength(0)
   })
 
-  it('skips a key already covered by a curated group under a different moduleId', () => {
-    const coveredGroup = INTERVAL_GROUPS.find((g) => g.moduleId && g.fast)
-    expect(coveredGroup?.fast).toBeTruthy()
+  it('skips a curated key claimed by a module that is not the one it was written for', () => {
+    // The curated list is the app's own two keys since 0.4.3, and a module is
+    // free to declare one of them rather than an id of its own. Dedupe is by
+    // the key, so it makes no difference which module asks.
+    const covered = INTERVAL_GROUPS.map((g) => g.fast?.key).filter(Boolean)
+    expect(covered).toContain('system')
 
     const extras = extraIntervalGroups([
-      { manifest: { id: 'some-other-id', name: 'Should not appear', fastInterval: coveredGroup!.fast!.key } }
+      { manifest: { id: 'some-other-id', name: 'Should not appear', fastInterval: 'system' } }
     ])
 
     expect(extras).toHaveLength(0)

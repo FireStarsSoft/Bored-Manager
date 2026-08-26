@@ -26,13 +26,13 @@ export const SLOW_OPTIONS = SLOW_REFRESH_OPTIONS.map((o) => ({ value: String(o.v
 /**
  * `moduleId` is the module that polls on that interval, so a group can be left
  * out while its module is switched off - an interval for something that is not
- * running is a setting with no effect. The System group has none: the app
- * collects that one itself.
+ * running is a setting with no effect.
  *
- * Only modules the app ships are curated here. Anything installed from a
- * repository gets its group from `extraIntervalGroups` below, built out of the
- * manifest's own `fastInterval`/`slowInterval` - which is where GPU, Container,
- * BMC and Services come from now that they are installed rather than bundled.
+ * Neither entry left here has one, and that is the point: since 0.4.3 the app
+ * ships no modules, so the only keys worth a hand-written description are the
+ * two the app collects on itself, and both are always live. Every module gets
+ * its group from `extraIntervalGroups` below instead, built out of the
+ * manifest's own `fastInterval`/`slowInterval`.
  */
 export const INTERVAL_GROUPS: Array<{
   label: string
@@ -44,11 +44,6 @@ export const INTERVAL_GROUPS: Array<{
     label: 'System',
     fast: { key: 'system', desc: 'CPU, memory, load average, total network and disk rates' }
   },
-  {
-    label: 'Sensors',
-    moduleId: 'sensors',
-    fast: { key: 'sensors', desc: 'Temperatures, fans, voltages, power and current' }
-  },
   // No moduleId: this key also drives the Overview top-consumers card,
   // which the app itself samples regardless of whether the Processes
   // module is enabled - so unlike every other group here, it cannot be
@@ -57,20 +52,8 @@ export const INTERVAL_GROUPS: Array<{
     label: 'Processes',
     fast: {
       key: 'processes',
-      desc: 'The process table (while the Processes module is on) and the top consumers on the Overview cards (always)'
+      desc: 'The process table (while the Processes module is installed and on) and the top consumers on the Overview cards (always)'
     }
-  },
-  {
-    label: 'Network',
-    moduleId: 'network',
-    fast: { key: 'network', desc: 'Interface rates, connections, per-process bandwidth' },
-    slow: { key: 'network', desc: 'Addresses, MTU, link speed, gateway and DNS' }
-  },
-  {
-    label: 'Disk & storage',
-    moduleId: 'disk',
-    fast: { key: 'disk', desc: 'Throughput, IOPS, utilisation, per-process I/O' },
-    slow: { key: 'storage', desc: 'Mount usage and inodes (df), block device list (lsblk)' }
   }
 ]
 

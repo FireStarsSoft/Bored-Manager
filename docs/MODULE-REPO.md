@@ -1,8 +1,8 @@
 # A module in its own repository
 
 [MODULE-RULESET.md](MODULE-RULESET.md) is how to write a module. This is how to
-ship one from a repository that is not the app's — which is how all five
-first-party modules are developed since 0.4.2, and the layout to copy if you
+ship one from a repository that is not the app's — which is how all nine
+first-party modules are developed since 0.4.3, and the layout to copy if you
 want release tags, CI and a catalog entry of your own.
 
 Everything here is a property of the *repository*. Nothing in it changes what a
@@ -34,13 +34,17 @@ knowing about before you start rather than after.
 
 ---
 
-## 2. Starting: copy one of the five
+## 2. Starting: copy one of the nine
 
 Do not build the scaffolding from scratch. Copy a first-party repository, then
 rename. They are all the same shape:
 
-- [Bored-Manager-BMC](https://github.com/FireStarsSoft/Bored-Manager-BMC) — small, one page
+- [Bored-Manager-Processes](https://github.com/FireStarsSoft/Bored-Manager-Processes) — the smallest of them: two pages, three methods, no streams
+- [Bored-Manager-BMC](https://github.com/FireStarsSoft/Bored-Manager-BMC) — small, one page, config a user edits
+- [Bored-Manager-Sensors](https://github.com/FireStarsSoft/Bored-Manager-Sensors) — one poller, five series streams, an Overview widget
+- [Bored-Manager-Disk](https://github.com/FireStarsSoft/Bored-Manager-Disk) — a fast and a slow interval in one module, gated on `ctx.streamActive`
 - [Bored-Manager-GPU](https://github.com/FireStarsSoft/Bored-Manager-GPU) — charts, streams, a flat `main/`
+- [Bored-Manager-Network](https://github.com/FireStarsSoft/Bored-Manager-Network) — a check/apply pair that writes the target's kernel settings
 - [Bored-Manager-Container](https://github.com/FireStarsSoft/Bored-Manager-Container) — two engines, bulk actions
 - [Bored-Manager-Services](https://github.com/FireStarsSoft/Bored-Manager-Services) — an id that differs from the product name (`service-fleet`)
 - [Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT) — `main/` split into folders, with the size check that keeps it split

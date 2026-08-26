@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Run every shipped module's ui/*.json through the same validator the installer
+// Run every ui/*.json in the repository through the same validator the installer
 // uses, so a spec that names a method or stream the manifest does not declare is
 // caught here instead of on the page.
 //
@@ -11,8 +11,9 @@ import { specProblems } from '../shared/module-ui.ts'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-// The eight built-ins plus the worked example under docs/examples: that folder is
-// what MODULES.md tells people to copy, so it has to pass the same validator -
+// Anything under modules/ - empty since 0.4.3, but a working copy can have a
+// module dropped in it - plus the worked example under docs/examples, which is
+// what MODULES.md tells people to copy, so it has to pass the same validator:
 // a broken example is a broken module in everyone's first attempt.
 function moduleFolders() {
   const folders = []

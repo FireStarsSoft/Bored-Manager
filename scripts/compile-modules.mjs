@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Compile every shipped module's main half with the app's own compiler, so a
+// Compile every module in the repository with the app's own compiler, so a
 // disallowed import or a syntax error shows up here instead of at activation.
 //
 // Usage: npx tsx scripts/compile-modules.mjs
@@ -11,8 +11,9 @@ import { compileModuleAt } from '../server/services/module-compiler.ts'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-// Same list as check-specs.mjs: the built-ins under modules/, plus the worked
-// example under docs/examples that people are told to copy.
+// Same list as check-specs.mjs: whatever is under modules/ - nothing in a clean
+// checkout since 0.4.3 - plus the worked example under docs/examples that people
+// are told to copy.
 function moduleFolders() {
   const folders = []
   for (const root of [join(repoRoot, 'modules'), join(repoRoot, 'docs', 'examples')]) {

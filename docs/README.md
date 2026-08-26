@@ -16,4 +16,4 @@
 
 The user-facing overview — features, requirements, installation, troubleshooting — is in [../README.MD](../README.MD).
 
-Each module also documents itself, in `modules/<id>/README.md` and `modules/<id>/CHANGELOG.md`. Those are readable from inside the app: Settings → Modules → Details.
+Each module also documents itself, in the `README.md` and `CHANGELOG.md` inside its own folder. Those are readable from inside the app without going to its repository: Settings → Modules → Details.

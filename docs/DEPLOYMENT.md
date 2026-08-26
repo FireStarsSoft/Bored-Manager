@@ -18,7 +18,7 @@ A release is therefore the project minus everything the development machine prod
 What the script does, in order:
 
 1. Reads the version from `package.json` and checks the manifest really is Bored Manager's.
-2. Regenerates `modules/modules.lock.json` **in your working tree**, not in the staging folder - the one exception to "your working folder is never modified" below. (`./package.sh --check` does not: it verifies the lock and fails on a stale one, which is why that is the form CI runs.) This is not optional: a stale lock would make a fresh install report every module as "files modified", and would get the built-in/installed distinction wrong. Running this by hand against a checkout with a stale committed lock leaves that file modified afterward; run `npm run modules:verify` first (or just commit the rewritten lock) so a release is never built against a lock that does not match what is in version control.
+2. Regenerates `modules/modules.lock.json` **in your working tree**, not in the staging folder - the one exception to "your working folder is never modified" below. (`./package.sh --check` does not: it verifies the lock and fails on a stale one, which is why that is the form CI runs.) This is not optional even now that the lock records an empty set: a stale one would make a fresh install report a module the user installed as "files modified", and would get the built-in/installed distinction wrong. Running this by hand against a checkout with a stale committed lock leaves that file modified afterward; run `npm run modules:verify` first (or just commit the rewritten lock) so a release is never built against a lock that does not match what is in version control.
 3. Warns about any file or folder at the project root it has no rule for - an error under `--check`, so a new root file gets classified on the pull request that adds it. The file list is an **allowlist**, so a stray local file can never end up in a release — but a genuinely new one should not be forgotten either.
 4. Copies exactly the release files into a temp staging folder. Other than the lock file in step 2, **your working folder is never modified**, so `node_modules/` and `out/` stay put and you can keep developing.
 5. Checks the staged copy against `REQUIRED_ENTRIES` (kept in step with the in-app updater — see [MAINTENANCE.md](MAINTENANCE.md#keeping-the-two-required-file-lists-in-step)).
@@ -35,7 +35,7 @@ A zip created on Linux keeps the `+x` bit, so `./install.sh` runs straight away.
 | `assets/` | `icon.png` |
 | `docs/` | this documentation |
 | `server/` | Express + WebSocket RPC |
-| `modules/` | the four built-in modules and `modules.lock.json`, plus any module that has been installed |
+| `modules/` | `modules.lock.json` — which records that the app ships no modules — plus any module that has been installed |
 | `registry/` | `modules.json` (community catalog) |
 | `scripts/` | `package.sh`, `update.sh`, `bored-manager.service`, `seed-settings.ts`, module tooling, `licenses.mjs` |
 | `shared/`, `src/` | shared code and the renderer |
@@ -152,7 +152,7 @@ Non-blocking warnings: the new version is not newer than the installed one (rein
 3. Rename **the whole app folder** to `<folder-name>.update-backup-<yyyymmdd-hhmmss>` next to it.
 4. Copy the new version into the original path.
 5. Restore from the backup: `data/connections.json` if still present (legacy), `data/user-settings/`, `data/users/`, `data/secret.key`, `data/module-data/`, `data/known-hosts.json`, `data/sessions/`. Metrics history and logs are not kept.
-6. Restore **custom modules** — every folder in the backup's `modules/` the new version does not ship.
+6. Restore **modules** — every folder in the backup's `modules/` the new version does not ship, which since 0.4.3 is all of them.
 7. `install.sh --repair`. If that fails **and** modules were restored, move them to `modules-disabled/` and build once more.
 8. Write `data/update-result.json` (`ok`, `version`, `error`, `finishedAt`, `logPath`) and copy the log to `data/update.log`.
 9. On success delete the backup and `systemctl --user start bored-manager` (or print how to run `./bored-manager start`). On failure **roll back** — delete the new copy and put the backup back exactly as it was.
@@ -172,7 +172,7 @@ The next start reads `data/update-result.json` and shows a notice — pushed to 
 | `data/sessions/` | **kept** — browsers stay logged in |
 | `data/user-settings/settings.json` | **kept and migrated** |
 | `data/user-settings/modules.json` | **kept** |
-| Modules that ship with the app | replaced by the new version's |
+| Modules that shipped with an older app | kept as they are; the new version carries none, and step 6 puts every folder back |
 | **Custom modules** | **kept**, or quarantined in `modules-disabled/` if they do not build against the new version |
 | `data/metrics/` | **deleted** |
 | `data/*.log` | **deleted** (the update log is written fresh) |

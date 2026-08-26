@@ -58,8 +58,10 @@ INCLUDE_FILES=(
 KNOWN_EXCLUDED=(.git .gitattributes .claude .cursor .cursorignore .github data dist modules-disabled node_modules out start-app.cmd start-app.vbs Todos.MD tests vitest.config.ts)
 
 # Same list the in-app updater validates a downloaded archive against, so a
-# package built here can never fail that check - plus the module folders, whose
-# absence would produce an app with no features at all.
+# package built here can never fail that check. modules/ is on it and holds only
+# modules.lock.json since 0.4.3: the app ships no modules, and the lock is what
+# says so - an archive without it would let a fresh install read every module the
+# user later put there as 'built in'.
 REQUIRED_ENTRIES=(
     package.json package-lock.json
     vite.config.ts vite.config.server.ts
@@ -67,8 +69,6 @@ REQUIRED_ENTRIES=(
     server/index.ts server/rpc.ts server/ipc.ts
     shared/types.ts shared/modules.ts src src/index.html
     modules modules/modules.lock.json
-    modules/processes/module.json modules/network/module.json
-    modules/disk/module.json modules/sensors/module.json
     docs/MODULE-RULESET.md
     assets/icon.png
     run.sh install.sh bored-manager

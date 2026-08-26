@@ -1064,11 +1064,10 @@ export class ModulesHost {
    * manifest's `defaultEnabled`, which is what the flag is documented to mean
    * and what boot discovery already does - a module whose manifest says off
    * used to come up running the moment it was installed through Settings.
-   * Every module the app ships now comes up enabled, so this path only ever
-   * answers for an installed one, which is exactly where it matters. The
-   * installer
-   * rescans the folder immediately before calling this, so `compiled` holds
-   * the manifest that was just written; a manifest that could not be read
+   * The app ships no modules at all now, so every module on a machine came
+   * through this path, which is exactly where the flag has to be honoured. The
+   * installer rescans the folder immediately before calling this, so `compiled`
+   * holds the manifest that was just written; a manifest that could not be read
    * leaves a stub behind and falls back to enabled, as it did before.
    */
   record(

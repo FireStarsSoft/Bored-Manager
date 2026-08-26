@@ -30,7 +30,7 @@ Not exhaustive — the things that break quietly:
 
 | Area | Check |
 |---|---|
-| First run | Delete `data/`, start: density is auto-detected, the four built-in modules appear enabled, no "files modified" badge, and Settings → Modules lists the five first-party repositories without being told |
+| First run | Delete `data/`, start: density is auto-detected, the sidebar has only Overview, Packages, Terminals and Settings, the Overview still shows CPU/memory/network/disk with top consumers, and Settings → Modules lists the nine first-party repositories without being told and offers an install for each |
 | Auth off / on | With auth off, the UI is usable with no login. Enable it (after setting `bored-admin`'s password): `/api/*` is 401 until login; lockout after 5 failures; `./bored-manager unlock` clears it |
 | Enable / disable | Toggle each module: its page and cards appear and disappear at once, and `data/app.log` shows no poller left behind |
 | Reload | Edit a module file, press Reload: the new spec/main runs, no server restart |
@@ -69,7 +69,7 @@ The conversion goes in `normalizeAppSettings()` in `shared/app-settings.ts`:
 
 ### `MODULE_API_VERSION` (`shared/modules.ts`) — **2**
 
-Bump when the contract in `ModuleContext` or `ModuleMainInstance` changes in a way that breaks an existing module, **or** when the renderer half's shape changes (v2 replaced `entries.renderer` with `ui/*.json`). The app refuses any module whose `apiVersion` is not exactly this number, so a bump means **every module has to be updated and repackaged**: the four default ones here, and the five released separately (table below), each of which needs its own release afterwards.
+Bump when the contract in `ModuleContext` or `ModuleMainInstance` changes in a way that breaks an existing module, **or** when the renderer half's shape changes (v2 replaced `entries.renderer` with `ui/*.json`). The app refuses any module whose `apiVersion` is not exactly this number, so a bump means **every module has to be updated and repackaged**: all nine first-party repositories (table below), each of which needs its own release afterwards, plus the worked example in `docs/examples/hello/`, which is the only module left in this repository.
 
 Adding an optional member to `ModuleContext` is not a breaking change and does not need a bump.
 
@@ -89,22 +89,26 @@ The list of files a release cannot be missing appears twice on purpose — once 
 
 | Place | Role |
 |---|---|
-| `REQUIRED_ENTRIES` in `scripts/package.sh` | what the packager refuses to publish without (a **superset**: every built-in `module.json`, `registry/modules.json`, `docs/MODULE-RULESET.md`, `scripts/update.sh`, …) |
+| `REQUIRED_ENTRIES` in `scripts/package.sh` | what the packager refuses to publish without (a **superset**: `modules/modules.lock.json`, `registry/modules.json`, `docs/MODULE-RULESET.md`, `scripts/update.sh`, …) |
 | `REQUIRED_UPDATE_ENTRIES` in `server/services/update-archive.ts` | what the in-app updater refuses to install without (the files needed to boot and rebuild) |
 
 The packager's list must include everything the updater checks, or a zip built here can fail the in-app check. When you add a core file, add it to **both**.
 
-## Releasing a first-party module that lives elsewhere
+## Releasing a first-party module
 
-Five modules are maintained outside this repository and reach users through Settings → Modules rather than through a release here:
+Every first-party module is maintained outside this repository and reaches users through Settings → Modules rather than through a release here. There are nine, and the app ships none of them:
 
-| Module | id | Repository |
-|---|---|---|
-| OpenWRT | `openwrt` | [FireStarsSoft/Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT) |
-| GPU | `gpu` | [FireStarsSoft/Bored-Manager-GPU](https://github.com/FireStarsSoft/Bored-Manager-GPU) |
-| Container | `container` | [FireStarsSoft/Bored-Manager-Container](https://github.com/FireStarsSoft/Bored-Manager-Container) |
-| Services | `service-fleet` | [FireStarsSoft/Bored-Manager-Services](https://github.com/FireStarsSoft/Bored-Manager-Services) |
-| BMC | `bmc` | [FireStarsSoft/Bored-Manager-BMC](https://github.com/FireStarsSoft/Bored-Manager-BMC) |
+| Module | id | Repository | Left the app in |
+|---|---|---|---|
+| Processes | `processes` | [FireStarsSoft/Bored-Manager-Processes](https://github.com/FireStarsSoft/Bored-Manager-Processes) | 0.4.3 |
+| Network | `network` | [FireStarsSoft/Bored-Manager-Network](https://github.com/FireStarsSoft/Bored-Manager-Network) | 0.4.3 |
+| Disk & storage | `disk` | [FireStarsSoft/Bored-Manager-Disk](https://github.com/FireStarsSoft/Bored-Manager-Disk) | 0.4.3 |
+| Sensors | `sensors` | [FireStarsSoft/Bored-Manager-Sensors](https://github.com/FireStarsSoft/Bored-Manager-Sensors) | 0.4.3 |
+| GPU | `gpu` | [FireStarsSoft/Bored-Manager-GPU](https://github.com/FireStarsSoft/Bored-Manager-GPU) | 0.4.2 |
+| Container | `container` | [FireStarsSoft/Bored-Manager-Container](https://github.com/FireStarsSoft/Bored-Manager-Container) | 0.4.2 |
+| Services | `service-fleet` | [FireStarsSoft/Bored-Manager-Services](https://github.com/FireStarsSoft/Bored-Manager-Services) | 0.4.2 |
+| BMC | `bmc` | [FireStarsSoft/Bored-Manager-BMC](https://github.com/FireStarsSoft/Bored-Manager-BMC) | 0.4.2 |
+| OpenWRT | `openwrt` | [FireStarsSoft/Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT) | 0.4.1 |
 
 The repository is named `-Services` but the module id stays `service-fleet`: `services` is in `RESERVED_MODULE_IDS`, and `package-module.mjs` requires the folder name to equal the manifest id.
 
@@ -113,14 +117,14 @@ Each module release is a two-repository step, in this order:
 1. In the module repo: bump `<id>/module.json`, add a changelog section, `npm run check`, tag `v<version>` and push. Its release workflow re-runs every check, packs `<id>-<version>.zip` and attaches it with a `.sha256`.
 2. Here: update that module's object in `registry/modules.json` — `version`, `download` (the new release asset), `sha256` (the value in the release notes) and `verifiedAt`. Nothing else changes.
 
-**A module repository is not installable until step 1 has published a release.** These repositories keep the module in `<id>/` alongside `shared/`, `vendor/`, `tests/` and `scripts/`, so the default-branch source zip has no root `findArchiveRoot` can find (`server/services/download.ts`) and typing the repository name into Settings ends in `MODULE_ARCHIVE_INVALID`. Settings shows such a repository as `no-release` with its Install button disabled, which is the honest answer, but it does mean a module split out of this repository has to be released before the app stops shipping it.
+**A module repository is not installable until step 1 has published a release.** These repositories keep the module in `<id>/` alongside `shared/`, `vendor/`, `tests/` and `scripts/`, so the default-branch source zip has no root `findArchiveRoot` can find (`server/services/download.ts`) and typing the repository name into Settings ends in `MODULE_ARCHIVE_INVALID`. Settings shows such a repository as `no-release` with its Install button disabled, which is the honest answer, but it does mean a module split out of this repository has to be released before the app stops shipping it — which is the order all nine were done in.
 
 ### Where a module id is written down more than once
 
 | Place | Effect of getting it wrong |
 |---|---|
 | `<id>/module.json` and the folder name | `package-module.mjs` refuses to pack |
-| `modules/modules.lock.json` (built-in modules only) | a module in the lock is `source: 'default'`; one the lock has stopped mentioning becomes `'zip'` on the next start |
+| `modules/modules.lock.json` (empty since 0.4.3) | a module in the lock is `source: 'default'`; one the lock has stopped mentioning becomes `'zip'` on the next start |
 | `OFFICIAL_MODULES` in `shared/modules.ts` | which repository Check for updates asks about |
 | `registry/modules.json` | which archive an install can be verified against |
 
@@ -130,28 +134,23 @@ The archive is packed with a fixed timestamp rather than the clock, so the same 
 
 **Never add the entry before the release exists.** This repository's `main` *is* the catalog every install reads, so an object pointing at an unpublished asset is a 404 in everyone's Settings → Modules until the release catches up. Until an entry lands, installing from the repository name or from the zip still works - the user just gets the `unverified-source` warning, and the built-in list still offers the module.
 
-**None of the five has an entry yet.** Each one needs its release published first; these are the tags and assets to expect:
-
-| Module | Tag | Release asset |
-|---|---|---|
-| `openwrt` | `v1.0.8` | `openwrt-1.0.8.zip` |
-| `gpu` | `v2.3.7` | `gpu-2.3.7.zip` |
-| `container` | `v3.1.13` | `container-3.1.13.zip` |
-| `service-fleet` | `v1.1.9` | `service-fleet-1.1.9.zip` |
-| `bmc` | `v1.0.8` | `bmc-1.0.8.zip` |
-
-The object to add follows the same shape for all five - `npm run pack` in the module repo prints the `sha256` the published asset must have, `verifiedAt` is the day it was reviewed. OpenWRT as the worked example:
+**All nine first-party modules have an entry.** Each one was added only after its
+release was published, and each is refreshed the same way when that repository
+tags a new one: `npm run pack` in the module repo prints the `sha256` the
+published asset must have, `verifiedAt` is the day it was reviewed. The object
+follows the same shape for all of them - Disk as the worked example:
 
 ```json
 {
-  "id": "openwrt",
-  "name": "OpenWRT",
-  "description": "Manage an OpenWRT router over SSH without its web UI: live dashboard, bulk PPPoE dialing and one-to-one LAN device to WAN binding.",
+  "id": "disk",
+  "name": "Disk & storage",
+  "description": "Throughput, IOPS, latency and utilisation per block device, every disk and partition on the machine, file system usage with inodes, and I/O per process.",
   "author": "Bored Manager",
-  "homepage": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT",
-  "version": "1.0.8",
-  "minAppVersion": "0.3.3",
-  "download": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT/releases/download/v1.0.8/openwrt-1.0.8.zip",
+  "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Disk",
+  "repo": "FireStarsSoft/Bored-Manager-Disk",
+  "version": "2.1.1",
+  "minAppVersion": "0.4.0",
+  "download": "https://github.com/FireStarsSoft/Bored-Manager-Disk/releases/download/v2.1.1/disk-2.1.1.zip",
   "sha256": "<sha256 of that exact asset>",
   "verifiedAt": "<YYYY-MM-DD>"
 }

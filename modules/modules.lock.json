@@ -1,21 +1,4 @@
 {
   "version": 1,
-  "modules": {
-    "disk": {
-      "version": "2.1.0",
-      "hash": "40f9bbb7e38af5de22484e51f331c4b3e32fbef9ce81073d36cef691368bf6be"
-    },
-    "network": {
-      "version": "3.1.2",
-      "hash": "facdbbcfe9d42924ba869c1d7bbbee20cd3470157627b61deef7bc057033dfe8"
-    },
-    "processes": {
-      "version": "2.0.6",
-      "hash": "211a9c137aa49366123b40a97081189c8ac9af7575da927f378431b401409610"
-    },
-    "sensors": {
-      "version": "2.1.2",
-      "hash": "ae2cd664231b2c6efef601e65b6741dcbdd4acdbe733c4e2a4309d47ab77a65a"
-    }
-  }
+  "modules": {}
 }

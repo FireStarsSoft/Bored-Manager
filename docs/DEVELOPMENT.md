@@ -71,7 +71,8 @@ src/                 renderer
   components/        StatCard, SectionCard, charts, ui/, ...
   lib/               api, ws-api, ws-client, modules, module-bus, module-registry, history, clock (the server's own time base), visibility, utils
   state/store.ts     Zustand
-modules/<id>/        one module (module.json, main/, ui/, README, CHANGELOG)
+modules/             where installed modules live; holds only modules.lock.json
+                     in a checkout - drop a module folder here to work on one
 registry/            community catalog (modules.json)
 docs/                this folder
 scripts/             package.sh, update.sh, module tooling, licenses.mjs
@@ -163,6 +164,6 @@ npm run build
 
 CI on `main` and pull requests runs those three, then `modules:verify`, `modules:specs` and `modules:compile`, then `scripts/package.sh --check` (would a release archive be complete, and is the committed module lock current?) and `scripts/verify-lifecycle.sh`. A second job packages the zip and installs from it with `install.sh --repair --no-service`.
 
-`modules:specs` and `modules:compile` also cover `docs/examples/hello`, and its `main/` is part of `tsconfig.node.json` - the example the docs tell people to copy is held to the same rules as a built-in module.
+`modules:specs` and `modules:compile` cover `modules/` - empty in a checkout - and `docs/examples/hello`, whose `main/` is part of `tsconfig.node.json`. The example the docs tell people to copy is the only module left in this repository, so it is also the only thing exercising `tests/helpers/module-harness.ts` here (see `tests/unit/modules/example-hello.test.ts`), which every first-party module repository vendors.
 
-If you touched `modules/`, also `npm run modules:lock` and commit the lock file with the change. Then run it against a real target and check the specific thing you changed. [MAINTENANCE.md](MAINTENANCE.md) has the full release checklist.
+If you added or changed anything under `modules/`, also `npm run modules:lock` and commit the lock file with the change - a release must never carry a folder the lock does not describe. Then run it against a real target and check the specific thing you changed. [MAINTENANCE.md](MAINTENANCE.md) has the full release checklist.

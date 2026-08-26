@@ -2,6 +2,58 @@
   "registryVersion": 1,
   "modules": [
     {
+      "id": "processes",
+      "name": "Processes",
+      "description": "A sortable, filterable process table with a glances-style system detail strip, plus kill (SIGTERM/SIGKILL) and renice - and a second page for what the Bored Manager server itself is running.",
+      "author": "Bored Manager",
+      "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Processes",
+      "repo": "FireStarsSoft/Bored-Manager-Processes",
+      "version": "2.0.7",
+      "minAppVersion": "0.4.0",
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-Processes/releases/download/v2.0.7/processes-2.0.7.zip",
+      "sha256": "9814f0a2e8b8ce4b6402ef1c8b9a1fa61623b336cb7b39f884097adaab1818d4",
+      "verifiedAt": "2026-08-27"
+    },
+    {
+      "id": "network",
+      "name": "Network",
+      "description": "Per-interface traffic, every TCP/UDP connection with its owning process and rate, bandwidth per process, listening ports, TCP retransmits, gateway and DNS - plus the kernel limits (ARP table, file descriptors, inotify, conntrack) that decide how many containers a machine can hold.",
+      "author": "Bored Manager",
+      "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Network",
+      "repo": "FireStarsSoft/Bored-Manager-Network",
+      "version": "3.1.3",
+      "minAppVersion": "0.4.0",
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-Network/releases/download/v3.1.3/network-3.1.3.zip",
+      "sha256": "2e7fe88e711455069d2f8edd3a612016d373793429a647e6828012f1bda95429",
+      "verifiedAt": "2026-08-27"
+    },
+    {
+      "id": "disk",
+      "name": "Disk & storage",
+      "description": "Throughput, IOPS, latency and utilisation per block device, every disk and partition on the machine, file system usage with inodes, and I/O per process.",
+      "author": "Bored Manager",
+      "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Disk",
+      "repo": "FireStarsSoft/Bored-Manager-Disk",
+      "version": "2.1.1",
+      "minAppVersion": "0.4.0",
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-Disk/releases/download/v2.1.1/disk-2.1.1.zip",
+      "sha256": "6a055ead716ae4e11a78d5e4f8b3d4adb4b33a65c84fbfa4b5a5f22fded19633",
+      "verifiedAt": "2026-08-27"
+    },
+    {
+      "id": "sensors",
+      "name": "Sensors",
+      "description": "Temperatures, fan speeds, voltages, power and current from every chip the machine exposes, via lm-sensors or /sys/class/hwmon.",
+      "author": "Bored Manager",
+      "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Sensors",
+      "repo": "FireStarsSoft/Bored-Manager-Sensors",
+      "version": "2.1.3",
+      "minAppVersion": "0.4.0",
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-Sensors/releases/download/v2.1.3/sensors-2.1.3.zip",
+      "sha256": "795de6ec118727f0843e0f697f69851c9f1a0e4b9309c4fa0e2d7b6800f94b87",
+      "verifiedAt": "2026-08-27"
+    },
+    {
       "id": "gpu",
       "name": "GPU",
       "description": "Utilisation, VRAM, temperature and power charts for every GPU the machine reports, with power limit, persistence and clock controls plus an auto power cap that follows the GPUs the machine actually has.",

@@ -13,16 +13,17 @@ import { cn, formatInterval } from '@/lib/utils'
  */
 const FAST_LABELS: Record<string, string> = {
   system: 'System metrics',
-  sensors: 'Sensors',
-  processes: 'Processes',
-  network: 'Network detail',
-  disk: 'Disk activity'
+  processes: 'Processes'
 }
 
-const SLOW_LABELS: Record<string, string> = {
-  storage: 'File systems & devices',
-  network: 'Interface inventory'
-}
+/**
+ * Empty since 0.4.3, and deliberately still here: the app collects nothing on
+ * a slow interval of its own, so every key that reaches this map belongs to an
+ * installed module and shows its interval without a name - the documented
+ * behaviour above. The map is the seam to add one back through if the app ever
+ * grows a slow section again.
+ */
+const SLOW_LABELS: Record<string, string> = {}
 
 /**
  * fast keys whose collector can be switched off independently of its refresh
@@ -30,6 +31,12 @@ const SLOW_LABELS: Record<string, string> = {
  * detailPolling key of its own - the app-wide Overview top consumers toggle
  * (`overviewTop`) covers it, since that is what actually starts and stops
  * the collector (see applyPollers in server/ipc.ts).
+ *
+ * `network` and `disk` stay here although the app ships neither module: the two
+ * collectors those keys gate are the app's own (perProcessNet/perProcessIo in
+ * server/ipc.ts), so a Network or Disk page reading its own interval still has
+ * to be told when the thing behind it has been switched off rather than shown
+ * a speed that is no longer being kept.
  */
 const DETAIL_GATE_KEY: Partial<Record<string, keyof DetailPollingSettings>> = {
   network: 'network',

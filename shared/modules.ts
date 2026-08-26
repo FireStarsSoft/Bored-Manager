@@ -413,7 +413,48 @@ export interface OfficialModuleEntry {
   homepage: string
 }
 
+/**
+ * Listed in the order a fresh install wants them: the four that describe the
+ * machine the server is watching come first, since 0.4.3 ships none of them and
+ * this list is the first thing an empty Modules page offers.
+ */
 export const OFFICIAL_MODULES: readonly OfficialModuleEntry[] = [
+  {
+    id: 'processes',
+    name: 'Processes',
+    description:
+      'A sortable, filterable process table with a glances-style system detail strip, plus kill (SIGTERM/SIGKILL) and renice - and a second page for what the Bored Manager server itself is running.',
+    author: 'Bored Manager',
+    repo: 'FireStarsSoft/Bored-Manager-Processes',
+    homepage: 'https://github.com/FireStarsSoft/Bored-Manager-Processes'
+  },
+  {
+    id: 'network',
+    name: 'Network',
+    description:
+      'Per-interface traffic, every TCP/UDP connection with its owning process and rate, bandwidth per process, listening ports, TCP retransmits, gateway and DNS - plus the kernel limits (ARP table, file descriptors, inotify, conntrack) that decide how many containers a machine can hold.',
+    author: 'Bored Manager',
+    repo: 'FireStarsSoft/Bored-Manager-Network',
+    homepage: 'https://github.com/FireStarsSoft/Bored-Manager-Network'
+  },
+  {
+    id: 'disk',
+    name: 'Disk & storage',
+    description:
+      'Throughput, IOPS, latency and utilisation per block device, every disk and partition on the machine, file system usage with inodes, and I/O per process.',
+    author: 'Bored Manager',
+    repo: 'FireStarsSoft/Bored-Manager-Disk',
+    homepage: 'https://github.com/FireStarsSoft/Bored-Manager-Disk'
+  },
+  {
+    id: 'sensors',
+    name: 'Sensors',
+    description:
+      'Temperatures, fan speeds, voltages, power and current from every chip the machine exposes, via lm-sensors or /sys/class/hwmon.',
+    author: 'Bored Manager',
+    repo: 'FireStarsSoft/Bored-Manager-Sensors',
+    homepage: 'https://github.com/FireStarsSoft/Bored-Manager-Sensors'
+  },
   {
     id: 'gpu',
     name: 'GPU',

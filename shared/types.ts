@@ -428,7 +428,7 @@ export interface ProcessInfo {
   rssBytes: number
   stat: string
   etime: string
-  /** The full command line. There is no `comm` beside it - see LIST_CMD in modules/processes/main/service.ts. */
+  /** The full command line. There is no `comm` beside it - see LIST_CMD in the Processes module's `main/service.ts`. */
   args: string
 }
 
@@ -816,13 +816,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   densityAutoDetected: false,
   historyWindow: 60,
   refresh: {
+    // `system` is the only one of these the app collects itself. The rest are
+    // module keys, seeded although 0.4.3 ships no modules at all: the interface
+    // requires them, and a fresh install has to have something to offer for the
+    // key before the module that declares it is installed. BMC's two entries
+    // went with the module because they only ever repeated the fallback - these
+    // do not, and `processes` is read by the Overview's own top-consumers
+    // collector whether the Processes module is there or not.
     system: 'normal',
     sensors: 'normal',
-    // GPU and Container ship from their own repositories now, but their keys
-    // stay seeded: the interface requires them, and a fresh install has to
-    // have something to offer before the module that declares the key is
-    // installed. BMC's two entries went with the module because they only
-    // ever repeated the fallback - these do not.
     gpu: 'normal',
     container: 'normal',
     processes: 'normal',
@@ -838,10 +840,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
     'service-fleet': 'low'
   },
   slowRefresh: {
+    // Every key here belongs to a module now, and the two overrides are the
+    // reason the whole block stays: a missing key falls back to 60, so dropping
+    // `container` and `service-fleet` would leave a fresh install asking Docker
+    // for disk usage 5x as often and sweeping every monitored machine over SSH
+    // 2x as often as intended, the moment the module was installed.
     storage: 60,
-    // Same reasoning, and more is at stake down here - these two are what
-    // stop a fresh install from asking Docker for disk usage 5x as often and
-    // sweeping every monitored machine over SSH 2x as often.
     container: 300,
     network: 60,
     'service-fleet': 120

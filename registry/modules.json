@@ -11,7 +11,7 @@
       "version": "2.0.8",
       "minAppVersion": "0.4.0",
       "download": "https://github.com/FireStarsSoft/Bored-Manager-Processes/releases/download/v2.0.8/processes-2.0.8.zip",
-      "sha256": "86c59703c9569cdbbf4a61c4850522ddf89204931e47b8b12fcb17d1937065e0",
+      "sha256": "c83075fcbf6e525eb1b2618a103188e20d4c34068eec457b2f62f2e8f063c8cd",
       "verifiedAt": "2026-08-29"
     },
     {
@@ -24,7 +24,7 @@
       "version": "3.1.4",
       "minAppVersion": "0.4.0",
       "download": "https://github.com/FireStarsSoft/Bored-Manager-Network/releases/download/v3.1.4/network-3.1.4.zip",
-      "sha256": "dcdff80c83ba768441475c1d82511decf606e90d7dfada68d16c3dca271fed03",
+      "sha256": "1bad34c226c75d52489b79428fd0e838743e7e38ca3d9e7d6b8a2cc8cb701d8d",
       "verifiedAt": "2026-08-29"
     },
     {
@@ -37,7 +37,7 @@
       "version": "2.1.2",
       "minAppVersion": "0.4.0",
       "download": "https://github.com/FireStarsSoft/Bored-Manager-Disk/releases/download/v2.1.2/disk-2.1.2.zip",
-      "sha256": "98c2846301daf99f580a32dfef8866244e7f5ca01dc0640f0aa4fe5edfd8d5cc",
+      "sha256": "01ed4c95377fef6dae43a0529fc53382b7b374fa49503793e5eb8afcd5274fc2",
       "verifiedAt": "2026-08-29"
     },
     {
@@ -50,7 +50,7 @@
       "version": "2.1.4",
       "minAppVersion": "0.4.0",
       "download": "https://github.com/FireStarsSoft/Bored-Manager-Sensors/releases/download/v2.1.4/sensors-2.1.4.zip",
-      "sha256": "28335c20783ed36481ecc4e5d4b843da55673bebf3c46e3ee37d7cb1c188cf76",
+      "sha256": "a79ccf77c8f9020ea8a98af1d2c0e810d32f6ab2315dda3aa2a70edc8813678f",
       "verifiedAt": "2026-08-29"
     },
     {
@@ -63,7 +63,7 @@
       "version": "2.3.8",
       "minAppVersion": "0.4.0",
       "download": "https://github.com/FireStarsSoft/Bored-Manager-GPU/releases/download/v2.3.8/gpu-2.3.8.zip",
-      "sha256": "dc0cff93d3e1b2aeb1a929a1803134298e24c650905164ff01df5b07b14dbe27",
+      "sha256": "eb5e50331620d5c18122647a9078c774dc56183ac91b8b7e436577cab34ee431",
       "verifiedAt": "2026-08-29"
     },
     {
@@ -76,7 +76,7 @@
       "version": "3.1.14",
       "minAppVersion": "0.4.0",
       "download": "https://github.com/FireStarsSoft/Bored-Manager-Container/releases/download/v3.1.14/container-3.1.14.zip",
-      "sha256": "3fa6acf3e17dded727f5b56164a4d6a7306ad40c2fe1fb1b80626973e4cd9d9b",
+      "sha256": "05855704b30286bc3bb0cead7c5dcb08acbb664349dcb713c406b1544fa6bf1e",
       "verifiedAt": "2026-08-29"
     },
     {
@@ -89,7 +89,7 @@
       "version": "1.0.9",
       "minAppVersion": "0.4.0",
       "download": "https://github.com/FireStarsSoft/Bored-Manager-BMC/releases/download/v1.0.9/bmc-1.0.9.zip",
-      "sha256": "52866a665428a87b93505cb45eebaf36a094fae160edaa9ae5c13ab6383722ff",
+      "sha256": "882d107e03b2af444030b178dc78c5deb39786bf21ceb291a62ca17be29a6c16",
       "verifiedAt": "2026-08-29"
     },
     {
@@ -102,7 +102,7 @@
       "version": "3.2.1",
       "minAppVersion": "0.4.1",
       "download": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT/releases/download/v3.2.1/openwrt-3.2.1.zip",
-      "sha256": "2fd99c7cc842f2480b9f05e82bb0ff2138bc76d167f8c5a897a2d6fbc9547fbe",
+      "sha256": "6cffc39a6b1f986892c53ab6a23090c575a05dba8ea3c243c1f0f92cc3fecb96",
       "verifiedAt": "2026-08-29"
     },
     {

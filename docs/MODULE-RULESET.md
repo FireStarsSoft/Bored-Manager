@@ -52,6 +52,26 @@ Checked by `manifestProblems()` in `shared/modules.ts`. `apiVersion` must be **2
 | `methods` | string[] | no | Names registered with `ctx.handle`, callable from a spec. |
 | `fastInterval` | string | no | Key in `settings.refresh` this module reads (`ctx.fastIntervalMs`). |
 | `slowInterval` | string | no | Key in `settings.slowRefresh` this module reads (`ctx.slowIntervalSec`). |
+| `storage` | object | no | What the app should keep for this module. Omit and it is granted the defaults below, which are the caps that were fixed and undeclared before this field existed. |
+| `storage.config.maxKB` | number | no | Cap on `ctx.configSet`. Default 512, ceiling 4096. |
+| `storage.hostData.maxKB` | number | no | Cap on `ctx.hostDataSet`, per machine. Default 512, ceiling 4096. |
+| `storage.history.streams` | string[] | no | The history streams this module writes. Each must be `<id>` or `<id>-<name>`; naming another module's is an error. |
+| `storage.history.maxMB` | number | no | This module's share of `data/metrics/`. Default 64, ceiling 512. |
+| `storage.records` | array | no | Append-only record sets. At most 16, and their grants are capped together at 2 GB however each was declared. |
+| `storage.records[].id` | string | yes | Same id rules as a page. Becomes a directory name; unique within the module. |
+| `storage.records[].label` | string | yes | Shown in Settings → Data & storage, so the user can see what is being kept and why. |
+| `storage.records[].maxMB` | number | yes | Ceiling 1024 per set. |
+| `storage.records[].retentionDays` | number | yes | Rows older than this are swept whether or not the set is near its cap. Ceiling 3650. |
+| `storage.records[].overflow` | `"evict-oldest"` \| `"refuse"` | no | What happens at the cap. Default `evict-oldest`, which drops whole day buckets from the far end — right for telemetry, where losing last year keeps this year. `refuse` fails the append instead, for a set where a silent hole would be worse than a loud error. |
+
+A request over a ceiling is **clamped, not refused**: a module that asks for a
+gigabyte of config is not malicious, it is optimistic, and making it
+uninstallable over a number somebody guessed would be the worse trade. It is
+told what it actually got through `ctx.storageGrant()`, where `clampedBy` says
+the ceiling did the cutting — so a module can say so in its own UI instead of
+believing it has room it does not have. What *is* refused is a block that cannot
+be read at all: a set with no id, two sets sharing one, a history stream
+belonging to another module.
 
 Ids the app uses for itself and will not accept: `overview`, `packages`, `terminals`, `settings`, `core`, `app`, `module`, `modules`, `system`, `top`, `services`, `metrics`. The last four are about history: `system`, `top` and `services` are the streams the app fills itself, and the id doubles as a stream name — a module called `top` would append to the Overview's own history just by doing what every module does — while `metrics` is the folder those files live in (`data/metrics/`).
 
@@ -134,6 +154,11 @@ The worked original of this is [examples/hello/main/index.ts](examples/hello/mai
 | `onConfigChange(cb)` | Called with the new value whenever `configSet` runs — including from another connected machine's instance of this module, since a shared document is exactly the case where "another instance" is not hypothetical. Returns an unsubscribe function. |
 | `hostDataGet()` / `hostDataSet(value)` | What this module remembers about the machine **currently connected** — tags it invented, job history, saved forms. `hostDataGet()` is `null` while disconnected and `hostDataSet` does nothing then, so both callers have to cope with "no host". Stored in `data/module-data/<id>/<hostKey>.json`, keyed the same way the metrics history is. Same 512 KB cap. |
 | `hostKey` | Which machine those two are pointed at, or `null` while disconnected. |
+| `recordAppend(setId, rows)` | Append dated rows to one of the sets declared in `storage.records`. Each row needs a numeric `t` in **epoch milliseconds** and may carry a `key` grouping it (a machine, an agent, a device). This is the store for anything that has to outlive the metrics window: `addHistory` is swept at `retentionHours`, which tops out at 48. Rejects on an undeclared set, a batch over 10 000 rows, a timestamp more than an hour in the future, and a full set declared `overflow: "refuse"`. |
+| `recordQuery(setId, query?)` | Read rows back. `{ from, to, key, order, limit, cursor }`; oldest first unless `order: "desc"`, at most 5000 a page, `next` carries the cursor for the following one. |
+| `recordDelete(setId, query?)` | Drop the rows a query names; answers how many went. |
+| `storageGrant()` | What the app agreed to keep for this module — the **granted** figures, never the requested ones, with `clampedBy` set where a request was cut down. |
+| `storageUsage()` | What this module is using right now, per set, with row counts and the span each covers. For a module that wants to show its own footprint. |
 | `isModuleEnabled(id)` | Whether another module is running, for an optional probe. Do **not** import that module's files. |
 | `log(message)` | Write to the app log. |
 
@@ -188,13 +213,14 @@ What revocation looks like depends on the member, because "stop touching the mac
 
 | Member | After the module stops |
 |---|---|
-| `exec`, `execSudo`, `stream`, `streamSudo` | reject with `module "<id>" is no longer running` |
+| `exec`, `execSudo`, `stream`, `streamSudo`, `recordAppend`, `recordQuery`, `recordDelete`, `storageUsage` | reject with `module "<id>" is no longer running` |
 | `handle`, `createPoller`, a poller's `start` | throw the same error |
 | `emit`, `addHistory`, `log`, `configSet`, `hostDataSet` | do nothing |
 | `configGet`, `hostDataGet`, `hostKey` | return `null` |
+| `storageGrant` | keeps answering with the grant this module was given |
 | `onConfigChange` | registers nothing and returns a no-op unsubscribe |
 
-The first two throw because a module has to be able to tell that its command did not run — a silent success would read as "the machine answered nothing". The rest are quiet because their whole purpose under revocation is *not writing*, which doing nothing satisfies; and unlike a throw, doing nothing cannot escape a detached promise. The app logs the first such call against the module either way, so a leak is visible rather than silent.
+The first two throw because a module has to be able to tell that its command did not run — a silent success would read as "the machine answered nothing". The record store rejects for the same reason from a different angle: a collector advances a cursor on the strength of a successful append, so an append that quietly did nothing would move that cursor past rows nothing kept, and the gap would never be noticed. `storageGrant` is the exception among them because reading a number that is no longer being spent against cannot hurt. The rest are quiet because their whole purpose under revocation is *not writing*, which doing nothing satisfies; and unlike a throw, doing nothing cannot escape a detached promise. The app logs the first such call against the module either way, so a leak is visible rather than silent.
 
 Neither store is a cache. Read them into memory once and write when something changes; a `hostDataSet` per poll tick will write a file per second.
 
@@ -291,7 +317,8 @@ The import rules above are the compile-time half. This is the runtime half: what
 | Its own RPC channels | `ctx.handle` can only register `module:<id>:invoke:<method>`, and only for a `method` the manifest declares. |
 | Its own events | `ctx.emit` can only push `module:<id>:event:<event>`. The renderer stores an event only if it is a declared stream. |
 | Its own history | `ctx.addHistory` accepts `<id>` and `<id>-<name>`; `system`, `top`, `services` and another module's id all throw. A `{ "kind": "history" }` source may read its own streams or the app's three, never a third module's. |
-| Its own config and per-host data | `configGet/Set` and `hostDataGet/Set` are bound to `<id>`; there is no call that names another module's file. Both are capped at 512 KB. |
+| Its own config and per-host data | `configGet/Set` and `hostDataGet/Set` are bound to `<id>`; there is no call that names another module's file. Both are capped at what the manifest was granted, 512 KB by default. |
+| Its own record sets | `recordAppend/Query/Delete` are bound to `<id>` and refuse a `setId` the manifest did not declare. They live under `data/module-data/<id>/records/`, so an uninstall takes them and a rolled-back upgrade restores them, without either needing to know they exist. |
 | Its own folder | The installer compiles with a resolver that refuses anything outside the module folder and `shared/`. Nothing writes outside `modules/<id>/`, and a path that tries to escape it is refused rather than normalised. |
 | Its pollers and streams | Handed out by `ctx`, tracked by the app, force-stopped when the module deactivates. |
 | Its lifetime | `ctx` is revoked on deactivate; every member throws afterwards. |
@@ -1242,7 +1269,8 @@ Each row is one line in the result panel. **Error** blocks the install; **warnin
 | `default` | warning | overwrites a module that shipped with the app (`modules.lock.json`) |
 | `docs` | warning | missing `README.md` and/or `CHANGELOG.md` |
 | `catalog-verified` | pass | zip sha256 matches `registry/modules.json` for this `id` |
-| `unverified-source` | warning | not in the catalog, or the hash does not match |
+| `official-owner` | pass | no catalog entry matched, but the archive came from a repository under a first-party owner (`OFFICIAL_MODULE_OWNERS`). Provenance, not review: it says who published it, not that anyone checked this build |
+| `unverified-source` | warning | not in the catalog, the hash does not match, and the source is not a first-party repository |
 | `validator` | error | the archive could not be read safely at all - malformed data rejected before anything was staged |
 | `tree-digest` | error | the staged folder could not be hashed, so the install would have nothing to pin its integrity record to |
 | `compiled-output` | error | the bundle compiled, but could not be read back for the URL scan above |

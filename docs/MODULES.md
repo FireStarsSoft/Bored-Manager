@@ -19,7 +19,7 @@ Everything except four pages is a module:
 
 A default module is one the lock names: it behaves exactly like a module you install yourself, with one difference — if you uninstall it, the app cannot put it back on its own. That distinction now only ever describes a module carried over from an older app.
 
-**All nine first-party modules are released separately.** OpenWRT left in 0.4.1; GPU, Container, Services and BMC in 0.4.2; Processes, Network, Disk and Sensors in 0.4.3. Each is developed and released in its own repository and installed like any other module — from `FireStarsSoft/Bored-Manager-<name>`, from its release zip, or from the reviewed catalog. Settings lists all nine without being told (see *The list Settings offers*). Processes, Network, Disk, Sensors and GPU install enabled; Container, Services, BMC and OpenWRT install **disabled** (`defaultEnabled: false`).
+**All nine first-party modules are released separately.** OpenWRT left in 0.4.1; GPU, Container, Services and BMC in 0.4.2; Processes, Network, Disk and Sensors in 0.4.3. Each is developed and released in its own repository and installed like any other module — from `FireStarsSoft/Bored-Manager-<name>`, from its release zip, or from the reviewed catalog. Settings lists **eight** of them without being told (see *The list Settings offers*); **Services** is deliberately not one of them, and is installed by typing its repository name. Being unlisted does not make it third-party: it is under a first-party owner, so it still installs without the unknown-source warning — see *Catalog and trust*. Processes, Network, Disk, Sensors and GPU install enabled; Container, Services, BMC and OpenWRT install **disabled** (`defaultEnabled: false`).
 
 An app updated from an earlier version **keeps the copies it already had** (see *What an app update does to modules* below), at their existing version and on/off state — nothing disappears. What changes is that they stop being replaced by the app's own version and update from their own repository instead. Only a fresh install starts empty.
 
@@ -86,6 +86,7 @@ Settings → **Modules** shows one list built from two sources that mean differe
 | The built-in list | `OFFICIAL_MODULES` in `shared/modules.ts`, compiled into the app | "This first-party module is developed at `owner/repo`." Always present, works offline, needs an app release to change |
 | The community catalog | `registry/modules.json` on the update repository | "A maintainer reviewed *this exact archive*, and here is its hash." Changes without an app release |
 | An installed module | `data/user-settings/modules.json` | "This copy came from `owner/repo`." Recorded at install time, and it overrides both of the above — someone running their own fork must be told about their fork's releases |
+| A first-party owner | `OFFICIAL_MODULE_OWNERS` in `shared/modules.ts` | "This repository is ours, whether or not any list names it." Not a source of listings — it adds nothing to the list — but it decides whether a repository the user typed in is shown as `official` and installs without the unknown-source confirmation |
 
 **The built-in list is discovery, not verification.** It says where a module lives; it says nothing about the bytes of any release. It carries no version, no download URL and no hash, on purpose: those belong to a single release, and pinning them into the app would restore exactly the coupling that moving these modules into their own repositories removed. Installing from this list runs through the same checks as anything else, and only a catalog entry can make an install `catalog-verified`.
 
@@ -142,12 +143,15 @@ Every archive the installer grades is hashed (SHA-256 of the **zip bytes**, befo
 | Check id | Level | Meaning |
 |---|---|---|
 | `catalog-verified` | pass | The URL you installed from is a catalog entry's `download` and the zip's `sha256` matches it. Only a URL install can earn this — a picked file has no provenance to bind to an entry, so it always shows the warning below, even when it is byte-for-byte a reviewed release |
-| `unverified-source` | warning | Not a URL install, not listed, or the hash does not match — confirm before installing |
+| `official-owner` | pass | No catalog entry matched, but the archive came from a repository under a first-party owner (`OFFICIAL_MODULE_OWNERS`). Provenance, not review: it says who published it, not that anybody checked this build |
+| `unverified-source` | warning | Not a URL install, not listed, not a first-party repository, or the hash does not match — confirm before installing |
 | `default` | warning | This would overwrite a module that **shipped with the app** (`source: "default"`) |
 
 A GitHub host or a file you picked is `trusted` for the older "Source of the archive" warning; a zip from somewhere else is not. That is independent of the catalog: a github.com link is not automatically the reviewed version of that module, and a file on disk can still be a byte-for-byte copy of a reviewed release.
 
 This is a trust signal, not a security boundary. A module still runs with the same access to the target machine as the app itself. sha256 only proves the bytes match what was reviewed.
+
+**What owner-trust costs, stated plainly.** `official-owner` skips the unknown-source confirmation for every repository under a first-party owner — including one created by mistake, and one created by somebody who has taken over that account. It is a bet on the account rather than on any particular module, and it is made because the app already downloads its own updates from that same account: asking the user to vouch for it a second time, for a module, would be theatre rather than a check. It deliberately does **not** grant `catalog-verified`, which needs an entry naming one exact archive by hash — a repository is a moving target and a hash is not.
 
 See `registry/README.md` for the file schema and [MODULE-RULESET.md](MODULE-RULESET.md#getting-into-the-catalog) for how to propose an entry.
 
@@ -156,17 +160,21 @@ See `registry/README.md` for the file schema and [MODULE-RULESET.md](MODULE-RULE
 | Path | What |
 |---|---|
 | `modules/<id>/` | The module itself: manifest, `main/`, `ui/`, its README and CHANGELOG. `.dist/` is compiled at runtime and is not shipped. |
-| `modules/modules.lock.json` | Version and hash of every module that shipped with the release (all eight, including the three that ship disabled). Generated by `npm run modules:lock`. |
+| `modules/modules.lock.json` | Version and hash of every module that shipped with the release. Empty since 0.4.3, because the app ships none — it is still required, since a first start reads a module the lock does not mention as one the user installed rather than one that was built in. Generated by `npm run modules:lock`. |
 | `data/user-settings/modules.json` | The app's record per module: enabled, installed version, hash, where it came from (`source`, and `repo` when that was a GitHub repository), when. |
 | `data/user-settings/settings.json` | `overviewWidgets` keys like `gpu.summary`, and the `overviewLayout` positions of module cards. |
 | `data/user-settings/module-config/<id>.json` | A module's **own** settings, through `ctx.configGet/configSet`. Shared by every target machine. |
 | `data/module-data/<id>/<hostKey>.json` | What a module remembers about **one machine**, through `ctx.hostDataGet/hostDataSet`: tags it invented, job history, saved forms. `hostKey` is the same key the metrics history uses (`local`, or `user@host`). |
+| `data/module-data/<id>/records/<setId>/<YYYYMMDD>.jsonl` | Dated rows a module keeps for the long term, through `ctx.recordAppend/recordQuery/recordDelete`: daily rollups, incident logs, audit trails. One file per set per UTC day, appended, swept on the set's own `retentionDays`. This is the one store that is not sized for a single JSON document, and the only one that outlives the metrics retention window. |
+| `data/module-data/usage.json` | A cache of what each module's record sets weigh, so Settings can paint before it has walked the tree. Every figure in it can be recomputed; a stale or missing ledger costs a slower render, never a wrong number. |
 | `data/registry-cache.json` | Last fetched catalog. |
 | `data/module-updates-cache.json` | What each module repository last said its newest release is, and the time GitHub's API limit resets if it was reported spent. Written only by Check for updates. |
 
 The registry lives next to the settings rather than inside the module folders, for two reasons: an app update carries `data/user-settings/` over, so a custom module stays enabled across updates; and the recorded hash has to live somewhere the module itself cannot rewrite. The same reasoning puts `module-config/` there: an override the user set survives reinstalling the module that reads it.
 
-`module-data/` is under `data/` rather than `data/user-settings/` because it belongs to a machine, not to a preference — it is closer to the metrics history than to a setting, and like the history it is not worth carrying to a different install. Neither file may exceed 512 KB; a module that tries gets an exception rather than a full disk.
+`module-data/` is under `data/` rather than `data/user-settings/` because it belongs to a machine, not to a preference — it is closer to the metrics history than to a setting, and like the history it is not worth carrying to a different install. The two JSON documents default to 512 KB each; a module that writes more gets an exception rather than a full disk.
+
+How much of any of it a module gets is **declared and granted** rather than fixed. A module states what it needs in its manifest's `storage` block and the app answers with what it will actually keep — clamped against `MODULE_STORAGE_CEILINGS`, and reported back through `ctx.storageGrant()` so a module reads the granted figure rather than the one it asked for. A manifest that declares nothing is granted the caps that were fixed and undeclared before the block existed, so nothing changes for a module that never asks. Settings → Data & storage lists every module against its grant, and can clear one module's records without touching another's.
 
 Every path above is keyed by the module id, and the id is the only thing a module can put in one: `ctx` binds `<id>` itself rather than taking it as an argument, and the two segments that do come from outside (the id, the host key) are refused unless they are a plain name, so a module cannot end up sharing a file with another one. A history stream name has the same rule from the other direction — a module may write `<id>` and `<id>-<name>` and nothing else.
 
@@ -176,7 +184,7 @@ Every path above is keyed by the module id, and the id is the only thing a modul
 |---|---|---|
 | `modules/<id>/` | **removed** | The code, after the module has been stopped. |
 | `data/user-settings/module-config/<id>.json` | **removed** | Only that module knew its shape; nothing else can ever read it again. |
-| `data/module-data/<id>/` | **removed** | Same, for every machine at once. |
+| `data/module-data/<id>/` | **removed** | Same, for every machine at once — including `records/`, so a module's dated rows go with it. Rows still buffered in RAM when the uninstall lands are dropped rather than flushed, which is what stops the folder reappearing a few seconds later. |
 | `data/user-settings/modules.json` entry | **removed** | Nothing on disk backs it any more. |
 | `settings.json` → `refresh.<key>`, `slowRefresh.<key>` | kept | A module-declared interval key is not filtered out of the settings file, so the speed the user chose is still there if the module comes back. |
 | `settings.json` → `overviewWidgets`, `overviewLayout` | kept | Reinstalling puts the cards back where they were rather than at the end of the grid. Orphan keys are ignored by the Overview and hidden in Settings. |

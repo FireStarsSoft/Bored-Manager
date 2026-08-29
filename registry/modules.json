@@ -8,11 +8,11 @@
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Processes",
       "repo": "FireStarsSoft/Bored-Manager-Processes",
-      "version": "2.0.7",
+      "version": "2.0.8",
       "minAppVersion": "0.4.0",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-Processes/releases/download/v2.0.7/processes-2.0.7.zip",
-      "sha256": "9814f0a2e8b8ce4b6402ef1c8b9a1fa61623b336cb7b39f884097adaab1818d4",
-      "verifiedAt": "2026-08-27"
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-Processes/releases/download/v2.0.8/processes-2.0.8.zip",
+      "sha256": "86c59703c9569cdbbf4a61c4850522ddf89204931e47b8b12fcb17d1937065e0",
+      "verifiedAt": "2026-08-29"
     },
     {
       "id": "network",
@@ -21,11 +21,11 @@
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Network",
       "repo": "FireStarsSoft/Bored-Manager-Network",
-      "version": "3.1.3",
+      "version": "3.1.4",
       "minAppVersion": "0.4.0",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-Network/releases/download/v3.1.3/network-3.1.3.zip",
-      "sha256": "2e7fe88e711455069d2f8edd3a612016d373793429a647e6828012f1bda95429",
-      "verifiedAt": "2026-08-27"
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-Network/releases/download/v3.1.4/network-3.1.4.zip",
+      "sha256": "dcdff80c83ba768441475c1d82511decf606e90d7dfada68d16c3dca271fed03",
+      "verifiedAt": "2026-08-29"
     },
     {
       "id": "disk",
@@ -34,11 +34,11 @@
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Disk",
       "repo": "FireStarsSoft/Bored-Manager-Disk",
-      "version": "2.1.1",
+      "version": "2.1.2",
       "minAppVersion": "0.4.0",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-Disk/releases/download/v2.1.1/disk-2.1.1.zip",
-      "sha256": "6a055ead716ae4e11a78d5e4f8b3d4adb4b33a65c84fbfa4b5a5f22fded19633",
-      "verifiedAt": "2026-08-27"
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-Disk/releases/download/v2.1.2/disk-2.1.2.zip",
+      "sha256": "98c2846301daf99f580a32dfef8866244e7f5ca01dc0640f0aa4fe5edfd8d5cc",
+      "verifiedAt": "2026-08-29"
     },
     {
       "id": "sensors",
@@ -47,11 +47,11 @@
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Sensors",
       "repo": "FireStarsSoft/Bored-Manager-Sensors",
-      "version": "2.1.3",
+      "version": "2.1.4",
       "minAppVersion": "0.4.0",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-Sensors/releases/download/v2.1.3/sensors-2.1.3.zip",
-      "sha256": "795de6ec118727f0843e0f697f69851c9f1a0e4b9309c4fa0e2d7b6800f94b87",
-      "verifiedAt": "2026-08-27"
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-Sensors/releases/download/v2.1.4/sensors-2.1.4.zip",
+      "sha256": "28335c20783ed36481ecc4e5d4b843da55673bebf3c46e3ee37d7cb1c188cf76",
+      "verifiedAt": "2026-08-29"
     },
     {
       "id": "gpu",
@@ -60,11 +60,11 @@
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager-GPU",
       "repo": "FireStarsSoft/Bored-Manager-GPU",
-      "version": "2.3.7",
+      "version": "2.3.8",
       "minAppVersion": "0.4.0",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-GPU/releases/download/v2.3.7/gpu-2.3.7.zip",
-      "sha256": "25985fab1137906a6ba6f8eedc85258b3b604a9315cedfaac32f1256887abd76",
-      "verifiedAt": "2026-08-26"
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-GPU/releases/download/v2.3.8/gpu-2.3.8.zip",
+      "sha256": "dc0cff93d3e1b2aeb1a929a1803134298e24c650905164ff01df5b07b14dbe27",
+      "verifiedAt": "2026-08-29"
     },
     {
       "id": "container",
@@ -73,24 +73,11 @@
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Container",
       "repo": "FireStarsSoft/Bored-Manager-Container",
-      "version": "3.1.13",
+      "version": "3.1.14",
       "minAppVersion": "0.4.0",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-Container/releases/download/v3.1.13/container-3.1.13.zip",
-      "sha256": "2cc44697bed4bcff5475087e3cb4fef23cc253ece7ebcdaa91567dc25d8c922c",
-      "verifiedAt": "2026-08-26"
-    },
-    {
-      "id": "service-fleet",
-      "name": "Services",
-      "description": "Watch and control systemd services across every machine in an IP range from one page: a status wall per machine, bulk start/stop/restart with a check step, and bulk install of the units you decided every machine must have.",
-      "author": "Bored Manager",
-      "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Services",
-      "repo": "FireStarsSoft/Bored-Manager-Services",
-      "version": "1.1.9",
-      "minAppVersion": "0.4.0",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-Services/releases/download/v1.1.9/service-fleet-1.1.9.zip",
-      "sha256": "40677252ea727f25a8d1b8a8e096f470ee105ce4919ee9ff391e086a5d426192",
-      "verifiedAt": "2026-08-26"
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-Container/releases/download/v3.1.14/container-3.1.14.zip",
+      "sha256": "3fa6acf3e17dded727f5b56164a4d6a7306ad40c2fe1fb1b80626973e4cd9d9b",
+      "verifiedAt": "2026-08-29"
     },
     {
       "id": "bmc",
@@ -99,11 +86,11 @@
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager-BMC",
       "repo": "FireStarsSoft/Bored-Manager-BMC",
-      "version": "1.0.8",
+      "version": "1.0.9",
       "minAppVersion": "0.4.0",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-BMC/releases/download/v1.0.8/bmc-1.0.8.zip",
-      "sha256": "12f11664e663ac39ebda12cc9da2de19107fadf5d08ed19d13cc5d49c8c5d604",
-      "verifiedAt": "2026-08-26"
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-BMC/releases/download/v1.0.9/bmc-1.0.9.zip",
+      "sha256": "52866a665428a87b93505cb45eebaf36a094fae160edaa9ae5c13ab6383722ff",
+      "verifiedAt": "2026-08-29"
     },
     {
       "id": "openwrt",
@@ -112,11 +99,11 @@
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT",
       "repo": "FireStarsSoft/Bored-Manager-OpenWRT",
-      "version": "3.2.0",
+      "version": "3.2.1",
       "minAppVersion": "0.4.1",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT/releases/download/v3.2.0/openwrt-3.2.0.zip",
-      "sha256": "3f2f903c17dc137715cccf6d80ea1319e412a81bdc7e9b812c4ce66597187e1f",
-      "verifiedAt": "2026-08-27"
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT/releases/download/v3.2.1/openwrt-3.2.1.zip",
+      "sha256": "2fd99c7cc842f2480b9f05e82bb0ff2138bc76d167f8c5a897a2d6fbc9547fbe",
+      "verifiedAt": "2026-08-29"
     },
     {
       "id": "hello",

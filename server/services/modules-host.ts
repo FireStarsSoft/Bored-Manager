@@ -15,6 +15,8 @@ import type {
   ModuleManifest,
   ModuleRuntimeState,
   ModuleSource,
+  ModuleStorageGrant,
+  ModuleStorageUsage,
   ModuleStreamHandle
 } from '@shared/modules'
 import {
@@ -34,6 +36,7 @@ import { runAsModule } from './module-attribution'
 import { Poller } from './poller'
 import type { MetricsHistoryService } from './history'
 import { compileModule } from './module-compiler'
+import { grantFor, moduleStorage } from './module-storage'
 import {
   appRoot,
   appVersion,
@@ -562,6 +565,10 @@ export class ModulesHost {
     this.applyLegacyDisabled(disabledByMigration)
     this.persist()
     this.verifyAll()
+    // Grants come from manifests, so they can only be worked out once the
+    // installed set is known. The first call also runs the retention sweep,
+    // which is what prunes whatever expired while the server was down.
+    this.refreshStorageGrants()
   }
 
   /**
@@ -1026,6 +1033,40 @@ export class ModulesHost {
         problem: `module discovery failed: ${message(error)}`
       })
     }
+    this.refreshStorageGrants()
+  }
+
+  /**
+   * Hand the storage service the manifests it grants against. Called whenever
+   * the installed set changes, because a grant is read off a manifest and a
+   * module that was just upgraded may be asking for something different.
+   */
+  refreshStorageGrants(): void {
+    moduleStorage.setManifests(
+      [...this.compiled.values()].map((loaded) => loaded.manifest).filter((m) => m?.id != null)
+    )
+  }
+
+  /** Bytes of metrics history written by one module's own streams. */
+  historyBytesFor(moduleId: string): number {
+    return this.legacyRuntime.history.moduleBytes(moduleId)
+  }
+
+  /** Every installed module's storage footprint, for Settings. */
+  storageUsageAll(): ModuleStorageUsage[] {
+    return moduleStorage.usageAll((id) => this.historyBytesFor(id))
+  }
+
+  /** Grants as they stand, so Settings can show used against allowed. */
+  storageGrants(): ModuleStorageGrant[] {
+    return [...this.compiled.values()]
+      .filter((loaded) => loaded.manifest?.id != null)
+      .map((loaded) => moduleStorage.grant(loaded.manifest.id) ?? grantFor(loaded.manifest))
+  }
+
+  /** Drop one module's record sets - the user asking, or an uninstall. */
+  clearStorage(moduleId: string): void {
+    moduleStorage.clear(moduleId)
   }
 
   /**
@@ -1796,8 +1837,14 @@ export class ModulesHost {
    *   `createPoller`) still **throws**. A module has to be able to tell that
    *   its command did not run; a silent success would be read as "the machine
    *   answered nothing".
+   * - The record store (`recordAppend`, `recordQuery`, `recordDelete`,
+   *   `storageUsage`) also **rejects**, for the same reason as `exec`: a
+   *   collector advances a cursor on the strength of a successful append, and
+   *   an append that quietly did nothing would move that cursor past rows
+   *   nothing kept. `storageGrant` keeps answering, since reading a number
+   *   that is no longer being spent against cannot hurt.
    * - Bookkeeping that cannot matter to a module that is already gone
-   *   (`emit`, `addHistory`, `log`) and the two stores (`configGet/Set`,
+   *   (`emit`, `addHistory`, `log`) and the two JSON stores (`configGet/Set`,
    *   `hostDataGet/Set`) are **no-ops returning null**, warned once. Their
    *   purpose under revocation is "do not write", which a no-op satisfies
    *   exactly - and it satisfies it better than a throw, since a write that
@@ -1994,6 +2041,48 @@ export class ModulesHost {
       hostDataSet: (value) => {
         if (afterStop('hostDataSet')) return
         writeModuleData(id, machineId, value)
+      },
+      // The record store rejects rather than no-ops under revocation, unlike
+      // the two JSON stores above. A collector that appends keeps a cursor
+      // saying how far it has got; a silently dropped append would advance
+      // that cursor past rows nothing kept, and the gap would never be
+      // noticed. Failing loudly is what lets the cursor stay honest.
+      recordAppend: (setId, rows) => {
+        if (live.revoked) return refuse()
+        try {
+          moduleStorage.append(id, setId, rows)
+          return Promise.resolve()
+        } catch (err) {
+          return Promise.reject(err instanceof Error ? err : new Error(String(err)))
+        }
+      },
+      recordQuery: (setId, query) => {
+        if (live.revoked) return refuse()
+        try {
+          return Promise.resolve(moduleStorage.query(id, setId, query))
+        } catch (err) {
+          return Promise.reject(err instanceof Error ? err : new Error(String(err)))
+        }
+      },
+      recordDelete: (setId, query) => {
+        if (live.revoked) return refuse()
+        try {
+          return Promise.resolve(moduleStorage.remove(id, setId, query))
+        } catch (err) {
+          return Promise.reject(err instanceof Error ? err : new Error(String(err)))
+        }
+      },
+      // Reading the grant after the module stopped harms nothing, so this one
+      // keeps answering: the figures are what the app agreed to, not a live
+      // measurement of anything the module could still be spending.
+      storageGrant: () => moduleStorage.grant(id) ?? grantFor(manifest),
+      storageUsage: () => {
+        if (live.revoked) return refuse()
+        try {
+          return Promise.resolve(moduleStorage.usage(id, host.historyBytesFor(id)))
+        } catch (err) {
+          return Promise.reject(err instanceof Error ? err : new Error(String(err)))
+        }
       },
       isModuleEnabled: (other) => !live.revoked && host.isEnabled(other),
       log: (message) => {

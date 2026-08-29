@@ -1,28 +1,22 @@
 # Maintenance
 
-Releasing a version, the schema versions that need care, reviewing a community module, and reading the logs when something goes wrong.
+The schema versions that need care, what to test before a release, reviewing a community module, and reading the logs when something goes wrong.
+
+**The release procedure itself lives in [RELEASE.md](RELEASE.md)** — prerequisites, then every step in order for the app, a module, an agent or package series, and the catalog. This file is what to know *around* that procedure; it is deliberately not a second copy of it.
 
 ## Release checklist
 
-1. **Version** — raise `version` in `package.json`. That single field drives the archive name, what the updater reports as installed, and the version comparison the updater shows.
-2. **Module versions** — for each module you changed: raise its `version` in `module.json` and add a `CHANGELOG.md` entry. A module's version is independent of the app's.
-3. **Schema versions** — if a settings field changed shape, bump `SETTINGS_VERSION` and convert it (see below). If a module entry point changed shape, bump `MODULE_API_VERSION`. If the catalog file changed shape, bump `registryVersion`.
-4. **Docs** — update `README.MD` and whichever file in `docs/` describes what changed. Add an entry to `docs/CHANGELOGS.MD`. The channel tables in `ARCHITECTURE.md` are the one part you cannot forget: `npm test` parses them and fails if the RPC, send, push or `/api` surface in the code and the tables disagree either way.
-5. **Required files** — if you added a file the app cannot boot without, add it to **both** lists below.
-6. **Checks**:
-   ```bash
-   npm run typecheck         # server, renderer, and tests (tsconfig.test.json)
-   npm test                  # unit + integration + protocol contract
-   npm run check             # typecheck then test
-   npm run build
-   npm run modules:lock      # the packager does this too, but check it in
-   npm run modules:verify
-   npm run modules:specs
-   npm run modules:compile
-   ```
-7. **Run it** against a real Linux target and walk the checklist below.
-8. **Commit**, tag `vX.Y.Z` (the same numbers as `package.json`), **push the tag**. GitHub Actions verifies that the tag and `package.json` agree, runs `npm ci`, the checks in step 6 and `modules:verify` *before* packaging, exercises the install/update/uninstall transaction, then installs the generated ZIP on Ubuntu before attaching it to the release. A failing test, stale lock, mismatched version, broken lifecycle, or non-installable archive stops the tag from ever producing an asset.
-9. **Verify the workflow** produced `bored-manager-X.Y.Z.zip`, then **test the one-liner** on a clean machine (`curl … | bash`) and an in-app update from the previous version (settings, accounts, and any custom module must come across).
+Moved to **[RELEASE.md](RELEASE.md)**, which covers the app, modules, the agent
+and package sub-releases, the catalog, verification and rollback in one
+sequence. Two things that used to live in this list stayed here because they are
+about knowing rather than doing:
+
+- **[Schema versions](#schema-versions)** — which numbers to bump, and what a
+  bump costs. `MODULE_API_VERSION` is the expensive one: it forces every module
+  repository to re-release.
+- **[Keeping the two required-file lists in step](#keeping-the-two-required-file-lists-in-step)**
+  — `REQUIRED_ENTRIES` and `REQUIRED_UPDATE_ENTRIES`. Getting one without the
+  other produces an archive that packages cleanly and then refuses to install.
 
 ## What to test before releasing
 
@@ -30,7 +24,7 @@ Not exhaustive — the things that break quietly:
 
 | Area | Check |
 |---|---|
-| First run | Delete `data/`, start: density is auto-detected, the sidebar has only Overview, Packages, Terminals and Settings, the Overview still shows CPU/memory/network/disk with top consumers, and Settings → Modules lists the nine first-party repositories without being told and offers an install for each |
+| First run | Delete `data/`, start: density is auto-detected, the sidebar has only Overview, Packages, Terminals and Settings, the Overview still shows CPU/memory/network/disk with top consumers, and Settings → Modules lists the **eight** listed first-party repositories without being told and offers an install for each. Services is not among them by design; typing `FireStarsSoft/Bored-Manager-Services` installs it with an `official` badge and no unknown-source dialog |
 | Auth off / on | With auth off, the UI is usable with no login. Enable it (after setting `bored-admin`'s password): `/api/*` is 401 until login; lockout after 5 failures; `./bored-manager unlock` clears it |
 | Enable / disable | Toggle each module: its page and cards appear and disappear at once, and `data/app.log` shows no poller left behind |
 | Reload | Edit a module file, press Reload: the new spec/main runs, no server restart |
@@ -48,7 +42,7 @@ Not exhaustive — the things that break quietly:
 
 ## Schema versions
 
-Four numbers version an interface, and each has its own rule.
+Six numbers version an interface, and each has its own rule.
 
 ### `SETTINGS_VERSION` (`shared/types.ts`) — **7**
 
@@ -71,11 +65,30 @@ The conversion goes in `normalizeAppSettings()` in `shared/app-settings.ts`:
 
 Bump when the contract in `ModuleContext` or `ModuleMainInstance` changes in a way that breaks an existing module, **or** when the renderer half's shape changes (v2 replaced `entries.renderer` with `ui/*.json`). The app refuses any module whose `apiVersion` is not exactly this number, so a bump means **every module has to be updated and repackaged**: all nine first-party repositories (table below), each of which needs its own release afterwards, plus the worked example in `docs/examples/hello/`, which is the only module left in this repository.
 
-Adding an optional member to `ModuleContext` is not a breaking change and does not need a bump.
+Adding an optional member to `ModuleContext` is not a breaking change and does not need a bump. Nor is adding an optional *manifest* field: `manifestProblems()` checks the fields it knows and ignores the rest, so a manifest carrying something a older app has never heard of still installs there. That is what let the `storage` block reach all nine module repositories without a bump — and it is worth being deliberate about, because a bump would have stopped every installed module until its repository re-released.
 
 ### `registryVersion` (`shared/modules.ts`) — **1**
 
 Version of `registry/modules.json`. A file the app does not speak is treated as an empty catalog, not as an error.
+
+### `REGISTRY_CACHE_VERSION` (`server/services/registry.ts`) — **1**
+
+Version of `data/registry-cache.json`. Bump when the cached shape changes; a
+cache the app does not speak is discarded and refetched, so there is no
+conversion to write.
+
+### `CACHE_VERSION` (`server/services/module-updates.ts`) — **1**
+
+Version of `data/module-updates-cache.json`, which holds what each module
+repository last said its newest release is. Same rule as above: unrecognised
+means refetch, never error.
+
+### Module storage ledger (`data/module-data/usage.json`) — **1**
+
+Written by `server/services/module-storage.ts`. Deliberately *not* in the list
+of things that need a conversion: it is a cache of figures every one of which
+can be recomputed by walking the record folders, so a version the app does not
+recognise is simply rewritten on the next flush.
 
 ### `users.json` `version` — **2**
 
@@ -98,17 +111,17 @@ The packager's list must include everything the updater checks, or a zip built h
 
 Every first-party module is maintained outside this repository and reaches users through Settings → Modules rather than through a release here. There are nine, and the app ships none of them:
 
-| Module | id | Repository | Left the app in |
-|---|---|---|---|
-| Processes | `processes` | [FireStarsSoft/Bored-Manager-Processes](https://github.com/FireStarsSoft/Bored-Manager-Processes) | 0.4.3 |
-| Network | `network` | [FireStarsSoft/Bored-Manager-Network](https://github.com/FireStarsSoft/Bored-Manager-Network) | 0.4.3 |
-| Disk & storage | `disk` | [FireStarsSoft/Bored-Manager-Disk](https://github.com/FireStarsSoft/Bored-Manager-Disk) | 0.4.3 |
-| Sensors | `sensors` | [FireStarsSoft/Bored-Manager-Sensors](https://github.com/FireStarsSoft/Bored-Manager-Sensors) | 0.4.3 |
-| GPU | `gpu` | [FireStarsSoft/Bored-Manager-GPU](https://github.com/FireStarsSoft/Bored-Manager-GPU) | 0.4.2 |
-| Container | `container` | [FireStarsSoft/Bored-Manager-Container](https://github.com/FireStarsSoft/Bored-Manager-Container) | 0.4.2 |
-| Services | `service-fleet` | [FireStarsSoft/Bored-Manager-Services](https://github.com/FireStarsSoft/Bored-Manager-Services) | 0.4.2 |
-| BMC | `bmc` | [FireStarsSoft/Bored-Manager-BMC](https://github.com/FireStarsSoft/Bored-Manager-BMC) | 0.4.2 |
-| OpenWRT | `openwrt` | [FireStarsSoft/Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT) | 0.4.1 |
+| Module | id | Repository | Left the app in | Notes |
+|---|---|---|---|---|
+| Processes | `processes` | [FireStarsSoft/Bored-Manager-Processes](https://github.com/FireStarsSoft/Bored-Manager-Processes) | 0.4.3 | |
+| Network | `network` | [FireStarsSoft/Bored-Manager-Network](https://github.com/FireStarsSoft/Bored-Manager-Network) | 0.4.3 | |
+| Disk & storage | `disk` | [FireStarsSoft/Bored-Manager-Disk](https://github.com/FireStarsSoft/Bored-Manager-Disk) | 0.4.3 | |
+| Sensors | `sensors` | [FireStarsSoft/Bored-Manager-Sensors](https://github.com/FireStarsSoft/Bored-Manager-Sensors) | 0.4.3 | |
+| GPU | `gpu` | [FireStarsSoft/Bored-Manager-GPU](https://github.com/FireStarsSoft/Bored-Manager-GPU) | 0.4.2 | |
+| Container | `container` | [FireStarsSoft/Bored-Manager-Container](https://github.com/FireStarsSoft/Bored-Manager-Container) | 0.4.2 | |
+| Services | `service-fleet` | [FireStarsSoft/Bored-Manager-Services](https://github.com/FireStarsSoft/Bored-Manager-Services) | 0.4.2 | **unlisted** - not in `OFFICIAL_MODULES`, no catalog entry; trusted through `isOfficialModuleRepo` |
+| BMC | `bmc` | [FireStarsSoft/Bored-Manager-BMC](https://github.com/FireStarsSoft/Bored-Manager-BMC) | 0.4.2 | |
+| OpenWRT | `openwrt` | [FireStarsSoft/Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT) | 0.4.1 | |
 
 The repository is named `-Services` but the module id stays `service-fleet`: `services` is in `RESERVED_MODULE_IDS`, and `package-module.mjs` requires the folder name to equal the manifest id.
 
@@ -132,13 +145,23 @@ Note the asymmetry: adding a module to the **built-in list** means editing `shar
 
 The archive is packed with a fixed timestamp rather than the clock, so the same source always packs to the same bytes: `npm run pack` in the module repo prints the sha256 a published release must have, and `curl -sL <download> | sha256sum` confirms the entry after the fact. A mismatch is not fatal — the module still installs, the user just gets the `unverified-source` warning — so check it rather than assume it.
 
-**Never add the entry before the release exists.** This repository's `main` *is* the catalog every install reads, so an object pointing at an unpublished asset is a 404 in everyone's Settings → Modules until the release catches up. Until an entry lands, installing from the repository name or from the zip still works - the user just gets the `unverified-source` warning, and the built-in list still offers the module.
+**Never add the entry before the release exists.** This repository's `main` *is* the catalog every install reads, so an object pointing at an unpublished asset is a 404 in everyone's Settings → Modules until the release catches up. Until an entry lands, installing from the repository name or from the zip still works - for a first-party repository it grades `official-owner` and installs without a dialog; for anybody else's it raises the `unverified-source` warning.
 
-**All nine first-party modules have an entry.** Each one was added only after its
-release was published, and each is refreshed the same way when that repository
-tags a new one: `npm run pack` in the module repo prints the `sha256` the
-published asset must have, `verifiedAt` is the day it was reviewed. The object
-follows the same shape for all of them - Disk as the worked example:
+**Eight of the nine have an entry.** Each was added only after its release was
+published, and each is refreshed the same way when that repository tags a new
+one: `npm run pack` in the module repo prints the `sha256` the published asset
+must have, `verifiedAt` is the day it was reviewed.
+
+**Services deliberately has none, and is not in `OFFICIAL_MODULES` either.** It
+is installed by typing `FireStarsSoft/Bored-Manager-Services` into Settings.
+Removing it from the catalog was not enough on its own: `mergeListings` folds
+catalog entries into the same list, so an entry would have kept it on the page
+that it was supposed to be off. Do not "fix" its absence from either list by
+adding it back - it is off both on purpose, and `isOfficialModuleRepo` is what
+keeps it trusted anyway.
+
+The object follows the same shape for all the listed ones - Disk as the worked
+example:
 
 ```json
 {

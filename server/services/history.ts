@@ -15,7 +15,7 @@ import {
   HISTORY_RING_MS,
   SYSTEM_HISTORY_STREAM
 } from '@shared/types'
-import { HISTORY_STREAM_PATTERN } from '@shared/modules'
+import { HISTORY_STREAM_PATTERN, ownsHistoryStream } from '@shared/modules'
 import { log } from '../log'
 import { registry } from '../session-registry'
 import { dataDir } from './store'
@@ -327,6 +327,34 @@ export class MetricsHistoryService {
       /* ignore */
     }
     this.lastFlush = null
+  }
+
+  /**
+   * Bytes on disk written by the history streams one module owns, across every
+   * machine. Counted from the file names rather than a running total, because
+   * the sweep and `purge()` delete files behind this service's back and a
+   * counter would drift; the walk is only done when Settings asks.
+   */
+  moduleBytes(moduleId: string): number {
+    const root = this.dir()
+    let bytes = 0
+    try {
+      for (const host of readdirSync(root, { withFileTypes: true })) {
+        if (!host.isDirectory()) continue
+        for (const name of readdirSync(join(root, host.name))) {
+          const m = FILE_RE.exec(name)
+          if (!m || !ownsHistoryStream(moduleId, m[1])) continue
+          try {
+            bytes += statSync(join(root, host.name, name)).size
+          } catch {
+            /* removed between readdir and stat */
+          }
+        }
+      }
+    } catch {
+      /* nothing written yet */
+    }
+    return bytes
   }
 
   stats(): HistoryStats {

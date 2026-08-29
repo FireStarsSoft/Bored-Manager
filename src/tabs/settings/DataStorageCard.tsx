@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { Copy, RefreshCw, Save, Trash2 } from 'lucide-react'
 import type { HistoryStats } from '@shared/types'
+import type { ModuleStorageGrant, ModuleStorageReport, ModuleStorageUsage } from '@shared/modules'
 import { api } from '@/lib/api'
 import { useApp } from '@/state/store'
 import { Button } from '@/components/ui/button'
@@ -27,12 +28,16 @@ function DataStorageCard(): React.JSX.Element {
   const machineCount = useApp((s) => s.machines.length)
   const documentVisible = useDocumentVisible()
   const [stats, setStats] = React.useState<HistoryStats | null>(null)
+  const [storage, setStorage] = React.useState<ModuleStorageReport | null>(null)
   const [confirmPurge, setConfirmPurge] = React.useState(false)
+  const [confirmClear, setConfirmClear] = React.useState<string | null>(null)
   const [capDraft, setCapDraft] = React.useState('')
 
   const load = React.useCallback(async () => {
     try {
-      setStats(await api.history.stats())
+      const [history, modules] = await Promise.all([api.history.stats(), api.modules.storage()])
+      setStats(history)
+      setStorage(modules)
     } catch (err) {
       noticeError(err)
     }
@@ -168,6 +173,8 @@ function DataStorageCard(): React.JSX.Element {
           )}
         </div>
 
+        <ModuleStorageSection report={storage} onClear={(id) => setConfirmClear(id)} />
+
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={() => void load()}>
             <RefreshCw className="size-3.5" /> Refresh
@@ -213,9 +220,171 @@ function DataStorageCard(): React.JSX.Element {
             .catch(noticeError)
         }}
       />
+
+      <ConfirmDialog
+        open={confirmClear !== null}
+        onOpenChange={(open) => !open && setConfirmClear(null)}
+        title="Clear this module's stored data"
+        message={
+          confirmClear
+            ? `Delete every record ${confirmClear} has kept? Its settings and what it remembers about each machine stay. Anything it collected over time - daily figures, incident logs - is gone, and only what it collects from now on will be there.`
+            : ''
+        }
+        confirmLabel="Delete"
+        onConfirm={() => {
+          const id = confirmClear
+          if (!id) return
+          void api.modules
+            .clearStorage(id)
+            .then((report) => {
+              setStorage(report)
+              showNotice('info', `Stored data cleared for ${id}`)
+            })
+            .catch(noticeError)
+        }}
+      />
     </Card>
   )
 }
 
+/**
+ * What each installed module was granted, and what it is spending. Separate
+ * from the metrics figures above because they answer different questions: the
+ * history block is one store the app owns, this is a per-module budget, and a
+ * user looking for what is filling the disk needs to be able to tell which.
+ *
+ * A module with a grant but nothing written still gets a row - "allowed this,
+ * using nothing" is the answer to "what would this cost me", and hiding it
+ * until it writes would make the list look like it was missing modules.
+ */
+function ModuleStorageSection({
+  report,
+  onClear
+}: {
+  report: ModuleStorageReport | null
+  onClear: (moduleId: string) => void
+}): React.JSX.Element {
+  const [open, setOpen] = React.useState<string | null>(null)
+  if (!report || !report.grants.length) return <></>
+
+  const usageById = new Map<string, ModuleStorageUsage>(
+    report.usage.map((entry) => [entry.moduleId, entry])
+  )
+  const rows = report.grants
+    .map((grant: ModuleStorageGrant) => ({ grant, usage: usageById.get(grant.moduleId) ?? null }))
+    .sort((a, b) => (b.usage?.totalBytes ?? 0) - (a.usage?.totalBytes ?? 0))
+  const total = report.usage.reduce((sum, entry) => sum + entry.totalBytes, 0)
+
+  return (
+    <div className="rounded-md border border-border bg-muted/50 p-2.5">
+      <div className="mb-2 flex items-baseline justify-between gap-3">
+        <div className="text-sm">Module storage</div>
+        <div className="text-xs text-muted-foreground">
+          {formatBytes(total)} across {rows.length} module{rows.length === 1 ? '' : 's'}
+        </div>
+      </div>
+      <div className="text-xs text-muted-foreground">
+        Every module declares what it needs and the app decides what it gets. Settings and
+        per-machine notes are small and fixed; a module that keeps dated records - daily figures,
+        incident logs - is the one worth watching here.
+      </div>
+
+      <div className="mt-2 flex flex-col gap-1">
+        {rows.map(({ grant, usage }) => {
+          const sets = usage?.sets ?? []
+          const expanded = open === grant.moduleId
+          return (
+            <div
+              key={grant.moduleId}
+              className="border-t border-border pt-1 first:border-t-0 first:pt-0"
+            >
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <button
+                  type="button"
+                  className="min-w-0 flex-1 truncate text-left hover:underline"
+                  onClick={() => setOpen(expanded ? null : grant.moduleId)}
+                  aria-expanded={expanded}
+                >
+                  {grant.moduleId}
+                </button>
+                <span className="shrink-0 tabular-nums">{formatBytes(usage?.totalBytes ?? 0)}</span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={!sets.length}
+                  title={
+                    sets.length
+                      ? `Delete the records ${grant.moduleId} has kept`
+                      : `${grant.moduleId} keeps no records`
+                  }
+                  onClick={() => onClear(grant.moduleId)}
+                >
+                  <Trash2 className="size-3.5" />
+                </Button>
+              </div>
+
+              {expanded && (
+                <dl className="mb-1 ml-2 flex flex-col gap-0.5 text-xs text-muted-foreground">
+                  <StorageLine
+                    label="Settings"
+                    bytes={usage?.configBytes ?? 0}
+                    granted={grant.config.grantedBytes}
+                  />
+                  <StorageLine
+                    label="Per machine"
+                    bytes={usage?.hostDataBytes ?? 0}
+                    granted={grant.hostData.grantedBytes}
+                  />
+                  <StorageLine
+                    label="Metrics history"
+                    bytes={usage?.historyBytes ?? 0}
+                    granted={grant.history.grantedBytes}
+                  />
+                  {grant.records.map((set) => {
+                    const live = sets.find((entry) => entry.id === set.id)
+                    return (
+                      <StorageLine
+                        key={set.id}
+                        label={set.label}
+                        bytes={live?.bytes ?? 0}
+                        granted={set.grantedBytes}
+                        suffix={`${live?.rows ?? 0} rows - kept ${set.retentionDays} days`}
+                      />
+                    )
+                  })}
+                  {!grant.records.length && <div>Keeps no dated records.</div>}
+                </dl>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+/** One "used of allowed" line, with what governs the number beside it. */
+function StorageLine({
+  label,
+  bytes,
+  granted,
+  suffix
+}: {
+  label: string
+  bytes: number
+  granted: number
+  suffix?: string
+}): React.JSX.Element {
+  return (
+    <div className="flex justify-between gap-3">
+      <dt className="min-w-0 truncate">{label}</dt>
+      <dd className="shrink-0 tabular-nums">
+        {formatBytes(bytes)} of {formatBytes(granted)}
+        {suffix ? ` - ${suffix}` : ''}
+      </dd>
+    </div>
+  )
+}
 
 export { DataStorageCard }

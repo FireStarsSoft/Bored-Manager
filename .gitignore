@@ -3,9 +3,17 @@ out/
 data/
 .cursor/
 .claude/
-start-app.cmd
-start-app.vbs
+.vscode/
+.idea/
 *.log
+
+# Working notes for whatever is being done right now: local scratch for
+# whoever is doing it, not source and not documentation. A one-off audit or
+# measurement belongs in a scratchpad, not in docs/ - two of them were
+# committed once and went stale two releases later.
+Plan.MD
+docs/audit-*.md
+docs/perf-*.md
 # Release archives written by scripts/package.sh <outdir>.
 dist/
 scripts/*.zip

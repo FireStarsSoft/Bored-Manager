@@ -2,6 +2,11 @@
 
 Packaging a release, installing it, and how updating works.
 
+This file is about the mechanics: what a release archive contains, how it is
+built, and what `install.sh` and `update.sh` do with it. **To actually cut a
+release, follow [RELEASE.md](RELEASE.md)** — it sequences these mechanics
+together with the module, catalog and verification steps.
+
 ## What a release is
 
 The app ships as a **source folder**. There is no compiled installer: the archive contains the source, and the installer on the target machine pulls the dependencies and builds. All it needs is Node.js 20+ and a network connection (npm registry, and GitHub for the first download).

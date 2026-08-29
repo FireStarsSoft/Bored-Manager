@@ -32,6 +32,7 @@ import type {
   ModuleCatalog,
   ModuleDescriptor,
   ModuleDirectory,
+  ModuleStorageReport,
   ModuleDocs,
   ModuleInstallState
 } from '@shared/modules'
@@ -202,6 +203,8 @@ export function createWsApi(client: WsClient): Api {
       catalogRefresh: () => invoke<ModuleCatalog>('modules:catalogRefresh'),
       directory: () => invoke<ModuleDirectory>('modules:directory'),
       updatesRefresh: () => invoke<ModuleDirectory>('modules:updatesRefresh'),
+      storage: () => invoke<ModuleStorageReport>('modules:storage'),
+      clearStorage: (id: string) => invoke<ModuleStorageReport>('modules:clearStorage', id),
 
       invoke: <T>(machineId: string, moduleId: string, method: string, args: unknown[]) =>
         invoke<T>(`module:${moduleId}:invoke:${method}`, machineId, ...args),

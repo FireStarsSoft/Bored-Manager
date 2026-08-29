@@ -132,6 +132,57 @@ export interface ModuleStreamDecl {
   kind: 'series' | 'latest'
 }
 
+/**
+ * What a module asks the app to keep for it.
+ *
+ * A module asks; the app grants. Every figure here is a *request* that is
+ * clamped against `MODULE_STORAGE_CEILINGS` and whatever the user has allowed,
+ * and `ctx.storageGrant()` answers with what was actually granted - never with
+ * what was asked for. That asymmetry is the point: storage is the one resource
+ * a module consumes on the user's disk indefinitely, so the module states its
+ * need in the manifest where it can be read before installing, and the app
+ * stays the only thing that decides.
+ *
+ * The whole block is optional. A manifest without one is granted the defaults
+ * that were the fixed, undeclared caps before this existed, so an older module
+ * keeps working unchanged - and, because `manifestProblems` ignores keys it
+ * does not know, a manifest *with* one still installs on an app that predates
+ * it.
+ */
+export interface ModuleStorageDecl {
+  /** `ctx.configGet/configSet` - module-wide settings, one JSON document. */
+  config?: { maxKB: number }
+  /** `ctx.hostDataGet/hostDataSet` - one JSON document per connected machine. */
+  hostData?: { maxKB: number }
+  /** `ctx.addHistory` - the streams this module writes, and their share of the metrics store. */
+  history?: { streams: string[]; maxMB: number }
+  /** Append-only record sets, for anything that has to outlive the metrics retention window. */
+  records?: ModuleRecordSetDecl[]
+}
+
+/**
+ * One append-only set of dated rows: a daily rollup, an incident log, an audit
+ * trail. Distinct from history because history is a downsampled numeric series
+ * capped at `HistorySettings.retentionHours` (48 hours at the most), and a
+ * daily row that has to survive a year cannot live there.
+ */
+export interface ModuleRecordSetDecl {
+  /** Unique within the module; becomes a directory name under its data folder. */
+  id: string
+  /** Shown in Settings, so the user can see what a module is keeping and why. */
+  label: string
+  maxMB: number
+  /** Rows older than this are swept, whether or not the set is near its cap. */
+  retentionDays: number
+  /**
+   * What happens at the cap. `evict-oldest` drops whole day buckets from the
+   * far end, which is right for telemetry - losing last year keeps this year.
+   * `refuse` fails the append instead, for a set where a silent hole would be
+   * worse than a loud error.
+   */
+  overflow?: 'evict-oldest' | 'refuse'
+}
+
 /** `module.json` - everything the app knows about a module before running it. */
 export interface ModuleManifest {
   apiVersion: number
@@ -161,6 +212,8 @@ export interface ModuleManifest {
   streams?: ModuleStreamDecl[]
   /** Names registered with `ctx.handle`, callable from a block spec. */
   methods?: string[]
+  /** What the app should keep for this module; omit to take the defaults. */
+  storage?: ModuleStorageDecl
   /** Key in settings.refresh this module reads. */
   fastInterval?: string
   /** Key in settings.slowRefresh this module reads. */
@@ -401,6 +454,41 @@ export interface ModuleCatalog {
 // compares against the archive being installed, which for anyone running an
 // older app is a newer release than whatever hash that app was built with.
 
+/**
+ * GitHub owners whose repositories are first-party, whether or not any list
+ * names the module inside them.
+ *
+ * The built-in `OFFICIAL_MODULES` list below answers "what should Settings
+ * offer out of the box"; this answers a different question - "is this
+ * repository ours" - and the two stopped being the same thing once a
+ * first-party module was deliberately left off the list. A module can be
+ * unlisted (the user has to paste its repository name) and still be ours.
+ *
+ * What it grants is provenance, not review: an install from one of these owners
+ * shows the `official` badge and skips the "Unverified module" confirmation,
+ * because the app already downloads its own updates from this owner and asking
+ * the user to vouch for the same account again buys nothing. It does **not**
+ * grant `catalog-verified`, which needs a catalog entry naming one exact
+ * archive by hash - a repository is a moving target and a hash is not.
+ *
+ * The trade is worth stating plainly: this makes every repository under these
+ * owners trusted, including one created by mistake or by a compromised account.
+ * It is a bet on the account, not on any particular module.
+ */
+export const OFFICIAL_MODULE_OWNERS: readonly string[] = ['FireStarsSoft']
+
+/**
+ * Whether `owner/repo` belongs to a first-party owner. Case-insensitive,
+ * because GitHub owners are, and a user typing `firestarssoft/...` into
+ * Settings means the same repository.
+ */
+export function isOfficialModuleRepo(repo: string | undefined | null): boolean {
+  if (typeof repo !== 'string') return false
+  const owner = repo.trim().split('/')[0]?.toLowerCase()
+  if (!owner) return false
+  return OFFICIAL_MODULE_OWNERS.some((known) => known.toLowerCase() === owner)
+}
+
 /** A module the maintainers develop and release in a repository of its own. */
 export interface OfficialModuleEntry {
   /** Must match the module's own `module.json` id. */
@@ -472,15 +560,6 @@ export const OFFICIAL_MODULES: readonly OfficialModuleEntry[] = [
     author: 'Bored Manager',
     repo: 'FireStarsSoft/Bored-Manager-Container',
     homepage: 'https://github.com/FireStarsSoft/Bored-Manager-Container'
-  },
-  {
-    id: 'service-fleet',
-    name: 'Services',
-    description:
-      'Watch and control systemd services across every machine in an IP range from one page: a status wall per machine, bulk start/stop/restart with a check step, and bulk install of the units you decided every machine must have.',
-    author: 'Bored Manager',
-    repo: 'FireStarsSoft/Bored-Manager-Services',
-    homepage: 'https://github.com/FireStarsSoft/Bored-Manager-Services'
   },
   {
     id: 'bmc',
@@ -571,6 +650,18 @@ export interface ModuleListing {
   check?: ModuleUpdateCheck
 }
 
+/**
+ * What `modules:storage` and `modules:clearStorage` answer: what every
+ * installed module was allowed, beside what it is actually using. The two
+ * arrays are separate rather than one joined row because a grant exists for a
+ * module that has written nothing yet, and Settings should still be able to
+ * show what it would be allowed to write.
+ */
+export interface ModuleStorageReport {
+  grants: ModuleStorageGrant[]
+  usage: ModuleStorageUsage[]
+}
+
 /** What `modules:directory` and `modules:updatesRefresh` answer. */
 export interface ModuleDirectory {
   listings: ModuleListing[]
@@ -641,6 +732,126 @@ export interface ModuleHistoryPoint {
 }
 
 /**
+ * One row in a record set. `t` is raw epoch milliseconds, never a formatted
+ * string - the same rule the UI spec's `time`/`datetime` formats rely on, so a
+ * row written on a server in one timezone reads correctly in a browser in
+ * another. `key` groups rows that belong to the same subject (a machine, an
+ * agent, a device) so a query can ask for one without scanning the rest.
+ */
+export interface ModuleRecord {
+  t: number
+  key?: string
+  [field: string]: unknown
+}
+
+export interface ModuleRecordQuery {
+  /** Inclusive lower bound, epoch ms. */
+  from?: number
+  /** Exclusive upper bound, epoch ms. */
+  to?: number
+  /** Only rows carrying this `key`. */
+  key?: string
+  /** Newest first when `desc`; defaults to oldest first. */
+  order?: 'asc' | 'desc'
+  /** Rows per page. Clamped to `MODULE_RECORD_PAGE_MAX`. */
+  limit?: number
+  /** Opaque value from a previous page's `next`. */
+  cursor?: string
+}
+
+export interface ModuleRecordPage {
+  rows: ModuleRecord[]
+  /** Pass back as `cursor` for the next page; absent when the set is exhausted. */
+  next?: string
+}
+
+/** One resource in a grant: what was asked for, and what the app allowed. */
+export interface ModuleStorageAllowance {
+  /** What the manifest asked for, or the default when it asked for nothing. */
+  requestedBytes: number
+  /** What the module actually gets. Never above the ceiling. */
+  grantedBytes: number
+  /** Set when the request was cut down, saying what did the cutting. */
+  clampedBy?: 'ceiling' | 'user'
+}
+
+export interface ModuleRecordGrant extends ModuleStorageAllowance {
+  id: string
+  label: string
+  retentionDays: number
+  overflow: 'evict-oldest' | 'refuse'
+}
+
+/** What the app has agreed to keep for one module. */
+export interface ModuleStorageGrant {
+  moduleId: string
+  config: ModuleStorageAllowance
+  hostData: ModuleStorageAllowance
+  history: ModuleStorageAllowance & { streams: string[] }
+  records: ModuleRecordGrant[]
+}
+
+/** What one module is using right now, against what it was granted. */
+export interface ModuleStorageUsage {
+  moduleId: string
+  configBytes: number
+  hostDataBytes: number
+  historyBytes: number
+  recordBytes: number
+  totalBytes: number
+  /** Per record set, so Settings can name the one that is filling up. */
+  sets: Array<{
+    id: string
+    label: string
+    bytes: number
+    grantedBytes: number
+    rows: number
+    oldestMs: number | null
+    newestMs: number | null
+  }>
+}
+
+/**
+ * The most rows one `recordQuery` may answer with. A module that wants more
+ * pages through `cursor`; without a ceiling here a single call could be asked
+ * to hold a year of telemetry in memory.
+ */
+export const MODULE_RECORD_PAGE_MAX = 5000
+
+/** The most rows one `recordAppend` may carry. */
+export const MODULE_RECORD_APPEND_MAX = 10_000
+
+/**
+ * The hard limits behind every grant. A manifest may ask for less and get it;
+ * asking for more is clamped rather than refused, because a module that wants
+ * a gigabyte is not malicious, it is optimistic, and refusing to install it
+ * over a number it guessed would be a worse trade than giving it what the app
+ * is willing to spare and telling it so through `storageGrant()`.
+ */
+export const MODULE_STORAGE_CEILINGS = {
+  configBytes: 4 * 1024 * 1024,
+  hostDataBytes: 4 * 1024 * 1024,
+  historyBytes: 512 * 1024 * 1024,
+  /** Per record set. */
+  recordSetBytes: 1024 * 1024 * 1024,
+  /** Every record set of one module together. */
+  recordTotalBytes: 2 * 1024 * 1024 * 1024,
+  recordSets: 16,
+  retentionDays: 3650
+} as const
+
+/**
+ * What a module gets when its manifest declares nothing. These are the caps
+ * that were fixed and undeclared before the storage block existed, so an
+ * undeclared module behaves exactly as it did.
+ */
+export const MODULE_STORAGE_DEFAULTS = {
+  configBytes: 512 * 1024,
+  hostDataBytes: 512 * 1024,
+  historyBytes: 64 * 1024 * 1024
+} as const
+
+/**
  * Everything a module may do in the main process. Deliberately narrow: a
  * module talks to the target machine and to its own renderer half, and never
  * touches the app folder or another module's state.
@@ -651,12 +862,17 @@ export interface ModuleHistoryPoint {
  * running commands, emitting or writing files after the app has been told it
  * is gone. What that looks like depends on the member:
  *
- * - `exec`, `execSudo`, `stream`, `streamSudo` reject with
+ * - `exec`, `execSudo`, `stream`, `streamSudo`, `recordAppend`, `recordQuery`,
+ *   `recordDelete` and `storageUsage` reject with
  *   `module "<id>" is no longer running`, and `handle`, `createPoller` (and a
  *   poller's `start`) throw it. A module has to be able to tell that its
- *   command did not run.
+ *   command did not run, and a collector has to be able to tell that its rows
+ *   were not kept - a silently dropped append would leave a hole its cursor
+ *   claims was filled.
  * - `emit`, `addHistory`, `log`, `configSet` and `hostDataSet` do nothing;
- *   `configGet`, `hostDataGet` and `hostKey` return `null`. The point of
+ *   `configGet`, `hostDataGet` and `hostKey` return `null`, and
+ *   `storageGrant` keeps answering with the grant the module was given, since
+ *   reading a number that is no longer being spent against harms nothing. The point of
  *   revoking those is "write nothing more", which doing nothing satisfies -
  *   and unlike a throw it cannot escape a detached promise and take the
  *   server down. The first such call is logged against the module.
@@ -771,6 +987,26 @@ export interface ModuleContext {
   hostDataSet(value: unknown): void
   /** Which machine hostDataGet/Set are pointed at, or null when disconnected. */
   readonly hostKey: string | null
+  /**
+   * Append rows to one of the record sets this module declared. Rows outlive
+   * the metrics retention window, so this is where a daily rollup or an
+   * incident log belongs - `addHistory` is swept within 48 hours at the most.
+   *
+   * Rejects when `setId` was not declared in the manifest, when the batch is
+   * over `MODULE_RECORD_APPEND_MAX`, and when the set is full and its
+   * `overflow` is `refuse`. Appending is idempotent only as far as the module
+   * makes it so: the store does not deduplicate, so a collector that replays
+   * has to carry its own cursor.
+   */
+  recordAppend(setId: string, rows: readonly ModuleRecord[]): Promise<void>
+  /** Read rows back, oldest first unless asked otherwise, paged by `cursor`. */
+  recordQuery(setId: string, query?: ModuleRecordQuery): Promise<ModuleRecordPage>
+  /** Drop rows matching the query; answers how many went. */
+  recordDelete(setId: string, query?: ModuleRecordQuery): Promise<number>
+  /** What the app agreed to keep for this module - granted figures, not requested ones. */
+  storageGrant(): ModuleStorageGrant
+  /** What it is using right now, for a module that wants to show its own footprint. */
+  storageUsage(): Promise<ModuleStorageUsage>
   /** Whether another module is installed and enabled, for optional probes. */
   isModuleEnabled(id: string): boolean
   log(message: string): void
@@ -1015,6 +1251,101 @@ export function manifestProblems(raw: unknown): string[] {
   }
   if (m.slowInterval != null && (typeof m.slowInterval !== 'string' || !m.slowInterval.trim())) {
     problems.push('slowInterval is not a non-empty string')
+  }
+  problems.push(...storageProblems(m.storage, m.id))
+
+  return problems
+}
+
+/** A positive whole number of KB/MB/days; anything else is a typo worth naming. */
+function sizeProblem(where: string, value: unknown): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return `${where} is not a number`
+  if (!Number.isInteger(value)) return `${where} is not a whole number`
+  if (value <= 0) return `${where} is not greater than zero`
+  return null
+}
+
+/**
+ * The `storage` block is checked but never enforced here: a request over the
+ * ceiling is clamped at grant time rather than rejected, so a module is not
+ * made uninstallable by a number somebody guessed. What is rejected is a block
+ * that cannot be read at all - a set with no id, two sets with the same id, a
+ * history stream this module is not allowed to own - because those are
+ * mistakes the app cannot silently pick a sane value for.
+ */
+export function storageProblems(raw: unknown, moduleId: unknown): string[] {
+  if (raw == null) return []
+  const problems: string[] = []
+  if (!isRecord(raw)) return ['storage is not an object']
+  const decl = raw as Partial<ModuleStorageDecl>
+
+  for (const key of ['config', 'hostData'] as const) {
+    const part = decl[key]
+    if (part == null) continue
+    if (!isRecord(part)) {
+      problems.push(`storage.${key} is not an object`)
+      continue
+    }
+    const problem = sizeProblem(`storage.${key}.maxKB`, (part as { maxKB?: unknown }).maxKB)
+    if (problem) problems.push(problem)
+  }
+
+  if (decl.history != null) {
+    if (!isRecord(decl.history)) {
+      problems.push('storage.history is not an object')
+    } else {
+      const problem = sizeProblem('storage.history.maxMB', decl.history.maxMB)
+      if (problem) problems.push(problem)
+      if (!Array.isArray(decl.history.streams)) {
+        problems.push('storage.history.streams is not an array')
+      } else {
+        for (const stream of decl.history.streams) {
+          if (typeof stream !== 'string') {
+            problems.push('storage.history.streams contains something that is not a string')
+            continue
+          }
+          const problem = historyStreamProblem(typeof moduleId === 'string' ? moduleId : '', stream)
+          if (problem) problems.push(`storage.history.streams: ${problem}`)
+        }
+      }
+    }
+  }
+
+  if (decl.records != null) {
+    if (!Array.isArray(decl.records)) return [...problems, 'storage.records is not an array']
+    if (decl.records.length > MODULE_STORAGE_CEILINGS.recordSets) {
+      problems.push(
+        `storage.records declares more than ${MODULE_STORAGE_CEILINGS.recordSets} sets`
+      )
+    }
+    const seen = new Set<string>()
+    for (const set of decl.records) {
+      if (!isRecord(set)) {
+        problems.push('storage.records contains something that is not an object')
+        continue
+      }
+      const r = set as Partial<ModuleRecordSetDecl>
+      const idProblem = subIdProblem('record set', r.id)
+      if (idProblem) problems.push(`storage.records: ${idProblem}`)
+      else if (seen.has(r.id as string)) {
+        problems.push(`storage.records: record set id "${r.id}" is declared twice`)
+      } else seen.add(r.id as string)
+      if (typeof r.label !== 'string' || !r.label.trim()) {
+        problems.push(`storage.records: set "${String(r.id)}" has no label`)
+      }
+      for (const [field, value] of [
+        ['maxMB', r.maxMB],
+        ['retentionDays', r.retentionDays]
+      ] as const) {
+        const problem = sizeProblem(`storage.records["${String(r.id)}"].${field}`, value)
+        if (problem) problems.push(problem)
+      }
+      if (r.overflow != null && r.overflow !== 'evict-oldest' && r.overflow !== 'refuse') {
+        problems.push(
+          `storage.records["${String(r.id)}"].overflow is not "evict-oldest" or "refuse"`
+        )
+      }
+    }
   }
 
   return problems

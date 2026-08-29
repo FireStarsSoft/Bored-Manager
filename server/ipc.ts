@@ -1413,6 +1413,29 @@ export function registerRpc(
     resources: ['modules']
   })
 
+  /**
+   * What every installed module was granted, and what it is actually using.
+   * Assembled rather than cached: the figures come from walking the module's
+   * own folder, and a stale number here would have the user clearing storage
+   * that is already gone.
+   */
+  rpc.registerHandler('modules:storage', () => ({
+    grants: modulesHost.storageGrants(),
+    usage: modulesHost.storageUsageAll()
+  }))
+  rpc.registerHandler(
+    'modules:clearStorage',
+    (id: unknown) => {
+      const moduleId = validateModuleId(id)
+      modulesHost.clearStorage(moduleId)
+      return {
+        grants: modulesHost.storageGrants(),
+        usage: modulesHost.storageUsageAll()
+      }
+    },
+    { resources: ['modules'] }
+  )
+
   // A log block with both startMethod/stopMethod routes through here instead
   // of calling the module directly, so the host - not whichever browser
   // happens to ask first - owns when the underlying stream actually starts

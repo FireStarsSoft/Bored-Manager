@@ -33,6 +33,7 @@ import type {
   ModuleCatalog,
   ModuleDescriptor,
   ModuleDirectory,
+  ModuleStorageReport,
   ModuleDocs,
   ModuleInstallState
 } from '@shared/modules'
@@ -198,6 +199,14 @@ export interface Api {
     directory(): Promise<ModuleDirectory>
     /** Same, but asks every repository now. Only a user press should reach this. */
     updatesRefresh(): Promise<ModuleDirectory>
+    /**
+     * What every installed module was granted and what it is using. Walked on
+     * demand rather than read from the ledger cache, because this is the
+     * figure a user decides to clear storage on.
+     */
+    storage(): Promise<ModuleStorageReport>
+    /** Drop one module's record sets, answering with the refreshed picture. */
+    clearStorage(id: string): Promise<ModuleStorageReport>
     /** Call a method a module's main half registered with `ctx.handle`. */
     invoke<T>(machineId: string, moduleId: string, method: string, args: unknown[]): Promise<T>
     /**

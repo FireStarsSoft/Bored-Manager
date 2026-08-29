@@ -7,7 +7,7 @@ import type {
   ModuleListing,
   ModuleUpdateAction
 } from '@shared/modules'
-import { compareVersions } from '@shared/modules'
+import { compareVersions, isOfficialModuleRepo } from '@shared/modules'
 import { api } from '@/lib/api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -219,6 +219,12 @@ export function ModuleListingRow({
     if (offer.reviewed) {
       return { text: `Installs the reviewed ${offer.version}.`, tone: 'muted' }
     }
+    if (isOfficialModuleRepo(listing.repo)) {
+      return {
+        text: `Installs ${offer.version ?? 'the latest release'} from ${listing.repo} - a first-party repository, so it installs without a warning. Nothing vouches for this exact build, so it is not catalog-verified.`,
+        tone: 'muted'
+      }
+    }
     return {
       text: `Installs ${offer.version ?? 'the latest release'} from ${listing.repo} - straight from the repository, so it is not catalog-verified.`,
       tone: 'muted'
@@ -234,9 +240,9 @@ export function ModuleListingRow({
             {offer.version ?? installedVersion}
           </span>
         )}
-        {(listing.origin === 'official' || listing.origin === 'both') && (
-          <Badge variant="secondary">official</Badge>
-        )}
+        {(listing.origin === 'official' ||
+          listing.origin === 'both' ||
+          isOfficialModuleRepo(listing.repo)) && <Badge variant="secondary">official</Badge>}
         {listing.reviewed && <Badge variant="success">verified</Badge>}
         {listing.author && <span className="text-xs text-muted-foreground">by {listing.author}</span>}
         <div className="flex-1" />

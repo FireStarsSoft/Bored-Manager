@@ -36,6 +36,7 @@ import {
   MODULE_ID_PATTERN,
   MODULE_MANIFEST_FILE,
   compareVersions,
+  isOfficialModuleRepo,
   manifestProblems
 } from '@shared/modules'
 import { specProblems } from '@shared/module-ui'
@@ -1349,7 +1350,7 @@ export class ModuleInstallerService {
     this.say('checking against the module rules ...')
     let result: Awaited<ReturnType<ModuleInstallerService['validate']>>
     try {
-      result = await this.validate(root, trusted, archiveSha256, sourceUrl, work)
+      result = await this.validate(root, trusted, archiveSha256, sourceUrl, sourceRepo, work)
     } catch (error) {
       log(`[module-installer] validator escaped its boundary: ${internalErrorDetail(error)}`)
       result = {
@@ -1439,6 +1440,7 @@ export class ModuleInstallerService {
     trusted: boolean,
     sha256: string,
     sourceUrl: string | null,
+    sourceRepo: string | null,
     work: string
   ): Promise<{
     validation: ModuleValidation
@@ -1745,6 +1747,19 @@ export class ModuleInstallerService {
         level: 'pass',
         label: 'Listed in the verified community catalog',
         detail: `${manifest.name} ${manifest.version} - the fresh catalog URL and sha256 ${sha256} match exactly`
+      })
+    } else if (isOfficialModuleRepo(sourceRepo)) {
+      // Provenance, not review. The archive still has no catalog entry naming
+      // this exact hash, so it cannot be `catalog-verified` - but it came from
+      // the owner the app already takes its own updates from, and asking the
+      // user to vouch for that same account again buys nothing. A file the user
+      // picked off disk has no `sourceRepo` and so never reaches this branch,
+      // which is right: the bytes may have come from anywhere.
+      checks.push({
+        id: 'official-owner',
+        level: 'pass',
+        label: 'From a first-party repository',
+        detail: `${sourceRepo} - a first-party owner, so this is not treated as an unknown source. It is still not catalog-verified: nothing vouches for sha256 ${sha256} specifically.`
       })
     } else {
       checks.push({

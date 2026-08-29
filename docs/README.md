@@ -8,11 +8,10 @@
 | [MODULE-RULESET.md](MODULE-RULESET.md) | **write a module** — the v2 manifest, `main/index.ts`, every UI block, and every installer check |
 | [MODULE-REPO.md](MODULE-REPO.md) | **ship a module from its own repository** — the layout, the vendored SDK, LF, packaging, `release.yml`, and why a release is not optional |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | package a release, install it, or understand the update transaction |
-| [MAINTENANCE.md](MAINTENANCE.md) | release a version: the checklist, schema versions, reviewing a community module |
+| [RELEASE.md](RELEASE.md) | **cut a release** — the prerequisites, then every step in order for the app, a module, an agent or package series, and the catalog |
+| [MAINTENANCE.md](MAINTENANCE.md) | keep it healthy between releases: schema versions, the required-file lists, reviewing a community module, reading the logs |
 | [CHANGELOGS.MD](CHANGELOGS.MD) | see what changed per app version |
 | [examples/hello/](examples/hello/) | copy a complete, working v2 module as a starting point |
-| [perf-baseline.md](perf-baseline.md) | compare what the app costs now against a measured run: the scenarios, the numbers, and how they were taken |
-| [audit-2026-08.md](audit-2026-08.md) | look one finding up: the August 2026 audit of 0.3.7 in full, each row with where it was fixed |
 
 The user-facing overview — features, requirements, installation, troubleshooting — is in [../README.MD](../README.MD).
 

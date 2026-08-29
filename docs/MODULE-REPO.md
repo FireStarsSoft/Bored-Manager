@@ -239,6 +239,12 @@ sha256sum dist/<id>-*.zip
 
 ## 8. `release.yml`: what a tag does
 
+> The full release sequence — including the agent and package sub-releases that
+> have to go **before** a module tag, and the catalog step that has to go after
+> — is in [RELEASE.md](RELEASE.md). What follows is what this repository's own
+> workflow does with the tag once you push it.
+
+
 Pushing `v<version>` publishes straight from the runner, so that job re-checks
 everything a push would have and three things a push cannot:
 

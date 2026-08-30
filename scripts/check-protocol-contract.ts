@@ -130,6 +130,13 @@ function collectServer(contract: Contract): void {
       if (property?.method === 'send' && isIdentifier(property.receiver, 'client') && first) {
         contract.serverPushes.add(first)
       }
+      // A service handed `send` at construction pushes through `this.send`, and
+      // that is the same channel with the renderer as any other. Missing it let
+      // `push:module-notice` look like a channel nobody served: the check would
+      // have blamed the listener rather than seeing the sender.
+      if (property?.method === 'send' && property.receiver.kind === ts.SyntaxKind.ThisKeyword && first) {
+        contract.serverPushes.add(first)
+      }
     })
   }
 }

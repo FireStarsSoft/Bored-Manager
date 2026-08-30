@@ -2,6 +2,12 @@
 
 All notable changes to Bored Manager. Each module keeps its own changelog, in its own repository, because module versions are independent of the app's - and since 0.4.3 every module is developed outside this one. Settings → Modules → Details shows an installed module's copy without going there.
 
+## 0.6.1
+
+**0.6.0 was tagged and never published: the protocol contract check failed on the tag, which is exactly what it is there for.**
+
+- **The contract check could not see a service that pushes through `this.send`.** It knew `client.send('channel')` and a bare `send('channel')`, and a service handed `send` at construction is neither - so `push:module-notice` did not exist as far as the check was concerned, and it blamed the renderer for listening to a channel nobody served. The sender was real and the notice bell worked; the check was reading the wrong half. Worth the failed release: a gate that reports a phantom is a gate people learn to argue with.
+
 ## 0.6.0
 
 **A module can keep a credential without writing it down in the clear, and a block can say that something is urgent without deciding what urgent looks like.**

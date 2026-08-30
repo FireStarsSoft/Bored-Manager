@@ -82,15 +82,15 @@
     {
       "id": "bmc",
       "name": "BMC",
-      "description": "Control server mainboards out-of-band through their BMC using IPMI over LAN: power, sensors, event log, boot device.",
+      "description": "Control server mainboards out-of-band through their BMC using IPMI over LAN: fleet sensor health, power, event log and boot device, with credentials kept encrypted.",
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager-BMC",
       "repo": "FireStarsSoft/Bored-Manager-BMC",
-      "version": "1.0.9",
-      "minAppVersion": "0.4.0",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-BMC/releases/download/v1.0.9/bmc-1.0.9.zip",
-      "sha256": "882d107e03b2af444030b178dc78c5deb39786bf21ceb291a62ca17be29a6c16",
-      "verifiedAt": "2026-08-29"
+      "version": "2.0.0",
+      "minAppVersion": "0.6.0",
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-BMC/releases/download/v2.0.0/bmc-2.0.0.zip",
+      "sha256": "e5cdd69a6138577c2255bdbdb41b921137052aea253091f26bee0af6f7a1fa92",
+      "verifiedAt": "2026-08-30"
     },
     {
       "id": "openwrt",

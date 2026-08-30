@@ -34,7 +34,8 @@ import type {
   ModuleDirectory,
   ModuleStorageReport,
   ModuleDocs,
-  ModuleInstallState
+  ModuleInstallState,
+  ModuleNoticeEvent
 } from '@shared/modules'
 import type { ModuleSpecsEntry } from '@shared/module-ui'
 import type { Api, AppInfo, SavedSettings } from './api'
@@ -146,6 +147,23 @@ export function createWsApi(client: WsClient): Api {
         rows: number,
         customCommand?: string
       ) => invoke<TerminalInfo | OkResult>('term:create', machineId, preset, cols, rows, customCommand),
+      createForModule: (
+        machineId: string,
+        moduleId: string,
+        method: string,
+        args: unknown[],
+        cols: number,
+        rows: number
+      ) =>
+        invoke<TerminalInfo | OkResult>(
+          'term:createForModule',
+          machineId,
+          moduleId,
+          method,
+          args,
+          cols,
+          rows
+        ),
       list: () => invoke<TerminalInfo[]>('term:list'),
       buffer: (id: string) => invoke<TerminalReplay>('term:buffer', id),
       write: (id: string, data: string) => client.send('term:write', id, data),
@@ -199,6 +217,9 @@ export function createWsApi(client: WsClient): Api {
         invoke<ModuleInstallState>('modules:discardTransaction', transactionId),
       onInstallState: (cb: (s: ModuleInstallState) => void) => on('push:modules', cb),
       onListChanged: (cb: (list: ModuleDescriptor[]) => void) => on('push:modules-list', cb),
+      onNotice: (cb: (notice: ModuleNoticeEvent) => void) => on('push:module-notice', cb),
+      onNoticeBacklog: (cb: (notices: ModuleNoticeEvent[]) => void) =>
+        on('push:module-notices', cb),
       catalog: () => invoke<ModuleCatalog>('modules:catalog'),
       catalogRefresh: () => invoke<ModuleCatalog>('modules:catalogRefresh'),
       directory: () => invoke<ModuleDirectory>('modules:directory'),

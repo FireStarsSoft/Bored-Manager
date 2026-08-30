@@ -35,7 +35,8 @@ import type {
   ModuleDirectory,
   ModuleStorageReport,
   ModuleDocs,
-  ModuleInstallState
+  ModuleInstallState,
+  ModuleNoticeEvent
 } from '@shared/modules'
 import type { ModuleSpecsEntry } from '@shared/module-ui'
 import { createWsApi } from './ws-api'
@@ -120,6 +121,19 @@ export interface Api {
       rows: number,
       customCommand?: string
     ): Promise<TerminalInfo | OkResult>
+    /**
+     * Open a shell whose command line the module composes on the server, so it
+     * never passes through this browser - which is what lets one open a
+     * session with a credential behind it.
+     */
+    createForModule(
+      machineId: string,
+      moduleId: string,
+      method: string,
+      args: unknown[],
+      cols: number,
+      rows: number
+    ): Promise<TerminalInfo | OkResult>
     list(): Promise<TerminalInfo[]>
     buffer(id: string): Promise<TerminalReplay>
     write(id: string, data: string): void
@@ -186,6 +200,10 @@ export interface Api {
     discardTransaction(transactionId: string): Promise<ModuleInstallState>
     onInstallState(cb: (s: ModuleInstallState) => void): Unsubscribe
     onListChanged(cb: (list: ModuleDescriptor[]) => void): Unsubscribe
+    /** A module saying something to whoever is using the app, wherever they are in it. */
+    onNotice(cb: (notice: ModuleNoticeEvent) => void): Unsubscribe
+    /** What modules said while this browser was not connected, oldest first. */
+    onNoticeBacklog(cb: (notices: ModuleNoticeEvent[]) => void): Unsubscribe
     /** The community catalog, cached server-side for 24h. */
     catalog(): Promise<ModuleCatalog>
     /** Same, but skips the cache and refetches now. */

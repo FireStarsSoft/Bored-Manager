@@ -369,17 +369,21 @@ export function Donut({
 export function MeterBar({
   pct,
   color,
-  className
+  className,
+  attention
 }: {
   pct: number
   color?: ChartColor
   className?: string
+  /** Ring and pulse the track; leaves the threshold colouring alone. */
+  attention?: boolean
 }): React.JSX.Element {
   return (
     <ProgressBar
       value={pct}
       color={color}
       threshold={color == null}
+      attention={attention}
       className={className}
       aria-label="Usage"
     />

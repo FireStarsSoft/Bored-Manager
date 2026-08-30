@@ -3,7 +3,7 @@ import { TerminalSquare, X } from 'lucide-react'
 import type { TerminalBlock } from '@shared/module-ui'
 import { shQuote } from '@shared/shell'
 import { api } from '@/lib/api'
-import { createTargetTerminal } from '@/lib/terminals'
+import { createModuleTerminal, createTargetTerminal } from '@/lib/terminals'
 import { useApp } from '@/state/store'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -32,7 +32,7 @@ function interpolate(template: string, scope: unknown): string {
  * to tell apart two terminal buttons on the same row.
  */
 function terminalKey(moduleId: string, block: TerminalBlock, scope: unknown): string {
-  return `${moduleId}:${block.commandTemplate}:${JSON.stringify(scope ?? null)}`
+  return `${moduleId}:${block.commandMethod ?? block.commandTemplate}:${JSON.stringify(scope ?? null)}`
 }
 
 export function TerminalBlockView({ block, ctx }: { block: TerminalBlock; ctx: BlockCtx }): React.JSX.Element {
@@ -59,8 +59,23 @@ export function TerminalBlockView({ block, ctx }: { block: TerminalBlock; ctx: B
   const open = async (): Promise<void> => {
     setOpening(true)
     try {
-      const command = interpolate(block.commandTemplate, ctx.scope)
-      const res = await createTargetTerminal('custom', 100, 30, command)
+      // Which of the two the block uses decides where its command is built,
+      // and therefore what may safely be in it. `specProblems` has already
+      // established that exactly one is set.
+      const res = block.commandMethod
+        ? await createModuleTerminal(
+            ctx.moduleId,
+            block.commandMethod,
+            (block.argsFromRow ?? []).map((field) => resolvePath(ctx.scope, field)),
+            100,
+            30
+          )
+        : await createTargetTerminal(
+            'custom',
+            100,
+            30,
+            interpolate(block.commandTemplate ?? '', ctx.scope)
+          )
       if (!res.ok) {
         showNotice('error', res.error)
         return

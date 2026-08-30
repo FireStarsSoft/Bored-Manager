@@ -6,7 +6,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import { createSocketAuthorizer, isAuthenticatedSession } from './auth'
 import { internalErrorDetail } from './errors'
 import { applyHttpServerLimits, createHttpApp } from './http'
-import { cleanClose, currentSettings, registerRpc, updaterService } from './ipc'
+import { cleanClose, currentSettings, modulesHost, registerRpc, updaterService } from './ipc'
 import {
   acquirePidFile,
   launchDetachedReplacement,
@@ -172,6 +172,12 @@ wss.on(
     // still unacknowledged gets to see it, not just whichever one asks first.
     const pendingUpdateResult = updaterService.getPendingResult()
     if (pendingUpdateResult) client.send('push:update-result', pendingUpdateResult)
+    // What a module said while nobody was here. A toast is gone in seconds,
+    // which is fine for "you did that" and useless for "your rack went
+    // critical at three in the morning" - so the backlog arrives as its own
+    // event rather than as a burst of toasts nobody asked for.
+    const missedNotices = modulesHost.recentNotices()
+    if (missedNotices.length > 0) client.send('push:module-notices', missedNotices)
     alive.add(ws)
     ws.on('pong', () => alive.add(ws))
     log(`client ${client.id} connected (${wss.clients.size} total)`)

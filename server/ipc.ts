@@ -1063,6 +1063,55 @@ export function registerRpc(
         ownerOf(client)
       )
   )
+  /**
+   * Open a shell whose command line the module composes, on the server.
+   *
+   * The point is what does NOT happen: the command never passes through the
+   * browser. That is what lets a module open something with a credential
+   * behind it - an IPMI Serial-over-LAN session, say - by staging the secret
+   * itself and answering with a command that names only a path. A `terminal`
+   * block's `commandTemplate` is built in the browser from the spec and a row,
+   * which is right for `docker exec` and wrong for anything with a password
+   * anywhere near it.
+   */
+  rpc.registerClientHandler(
+    'term:createForModule',
+    async (
+      client,
+      machineId: unknown,
+      moduleId: unknown,
+      method: unknown,
+      args: unknown,
+      cols: unknown,
+      rows: unknown
+    ) => {
+      const machine = requireMachine(client, machineId)
+      const id = validateModuleId(moduleId)
+      if (typeof method !== 'string' || !method) {
+        throw new ValidationError('commandMethod is required')
+      }
+      const answer = await modulesHost.invokeMethod(
+        machine.id,
+        id,
+        method,
+        Array.isArray(args) ? args : []
+      )
+      const built = answer as { command?: unknown; problem?: unknown } | null
+      const problem = typeof built?.problem === 'string' ? built.problem : ''
+      if (problem) return { ok: false, error: problem }
+      const command = typeof built?.command === 'string' ? built.command.trim() : ''
+      if (!command) {
+        return { ok: false, error: 'that module did not answer with a command to run' }
+      }
+      const [preset, safeCols, safeRows, custom] = validateTerminalCreate(
+        'custom',
+        cols,
+        rows,
+        command
+      )
+      return terminalService.create(machine.id, preset, safeCols, safeRows, custom, ownerOf(client))
+    }
+  )
   rpc.registerClientHandler('term:list', (client) => terminalService.list(ownerOf(client)))
   rpc.registerClientHandler('term:buffer', (client, id: unknown) =>
     terminalService.getBuffer(validateTerminalId(id), ownerOf(client))

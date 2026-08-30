@@ -233,9 +233,14 @@ Accounts and per-user data live next to that, not inside the metrics log:
 data/users/users.json              # accounts (password hashes, never the password)
 data/users/<username>/             # that account's files (saved SSH connections today)
 data/sessions/                     # login sessions (when login is on)
-data/secret.key                    # encrypts saved SSH passwords; session cookie secret
+data/secret.key                    # encrypts saved SSH passwords and module credentials; session cookie secret
 data/auth-lock.json                # global wrong-password counter
+data/module-data/<id>/             # what a module keeps: per-machine state, dated records,
+                                   #   and secrets/store.json - credentials it holds for you,
+                                   #   encrypted with secret.key rather than written in the clear
 ```
+
+Back up `data/secret.key` with the rest. It is not rotated: a `data/` restored without it keeps every saved password and module credential but can no longer read any of them, and the app tells you which rather than pretending they were never set.
 
 ## Updating the app
 
@@ -247,7 +252,7 @@ From the install folder, `./bored-manager update` (or `./bored-manager update --
 
 *Download & test* reports **PASS** or **ERROR with a reason** per check (right repository, all core files present, a toolchain to build with). **Confirm & install** stops the service, backs up the folder, installs the new tree, restores what should be kept, runs `install.sh --repair`, and starts the service again. Any failed step **rolls back** to the previous version.
 
-Kept across an update: `data/user-settings/`, `data/users/`, saved connections, `data/secret.key`, and any **module you installed yourself**. Not kept: `data/metrics/` (chart history) and the log files.
+Kept across an update: `data/user-settings/`, `data/users/`, saved connections, `data/secret.key`, `data/module-data/` (what each module remembers, its records and its secrets), and any **module you installed yourself**. Not kept: `data/metrics/` (chart history) and the log files.
 
 See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for the exact checks and transaction steps, and *Troubleshooting* below (or [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md)) if an update reports an error.
 
@@ -336,6 +341,7 @@ data/            # App data - created at runtime:
                  #   users/           - users.json + <username>/
                  #   sessions/        - login sessions
                  #   secret.key, auth-lock.json, registry-cache.json
+                 #   module-data/<id>/ - per-machine state, records/, secrets/
                  #   metrics/<host>/  - metrics history (NDJSON, written every 5 min)
                  #   app.log, update.log, update-result.json, server.pid
 ```

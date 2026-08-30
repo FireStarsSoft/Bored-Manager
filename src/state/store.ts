@@ -15,7 +15,8 @@ import type {
   TopConsumersSnapshot
 } from '@shared/types'
 import type { SettingsPatch } from '@shared/app-settings'
-import type { ModuleDescriptor } from '@shared/modules'
+import { MODULE_NOTICE_HISTORY } from '@shared/modules'
+import type { ModuleDescriptor, ModuleNoticeEvent } from '@shared/modules'
 import { api, type SavedSettings } from '@/lib/api'
 import { setServerOffset } from '@/lib/clock'
 import { clearModule, clearModuleBus } from '@/lib/module-bus'
@@ -311,6 +312,17 @@ interface AppState {
   /** Sets this browser's density; does not touch the shared settings document. */
   setDensity(density: Density): void
   setModules(list: ModuleDescriptor[]): void
+  /**
+   * What modules have said, newest last, capped by the server's own ring.
+   *
+   * The toast is the interruption; this is the record of it, for somebody who
+   * was not at the desk when it happened.
+   */
+  moduleNotices: ModuleNoticeEvent[]
+  /** When the notice list was last opened, so a badge can count what is new. */
+  noticesReadAt: number
+  markNoticesRead(): void
+  clearModuleNotices(): void
   /** Raises a toast; the signature predates sonner and is kept for its callers. */
   showNotice(kind: 'error' | 'info', text: string): void
   /**
@@ -422,6 +434,22 @@ export const useApp = create<AppState>((set, get) => ({
         get().showNotice('error', `Update failed: ${result.error || 'see data/update.log'}`)
       }
       void api.update.consumeResult().catch(() => {})
+    })
+    api.modules.onNoticeBacklog((notices) => {
+      // Replaced rather than merged: this is the server's whole ring, and it
+      // arrives once as this socket opens. No toasts - these already happened.
+      set({ moduleNotices: notices.slice(-MODULE_NOTICE_HISTORY) })
+    })
+    api.modules.onNotice((notice) => {
+      set((st) => ({ moduleNotices: [...st.moduleNotices, notice].slice(-MODULE_NOTICE_HISTORY) }))
+      // A module's findings live on the module's own pages, so this is the one
+      // path by which a fleet going critical can reach somebody who is looking
+      // at a terminal. The server has already rate-limited it; this only has to
+      // decide how loudly to say it.
+      const shown = notice.body ? `${notice.title} - ${notice.body}` : notice.title
+      if (notice.level === 'error') toast.error(shown)
+      else if (notice.level === 'warning') toast.warning(shown)
+      else toast.info(shown)
     })
     api.metrics.onSystem(({ machineId, data }) => {
       if (machineId === get().activeMachineId) {
@@ -835,6 +863,20 @@ export const useApp = create<AppState>((set, get) => ({
     // Whatever changed the list - install, uninstall, reload, enable, disable
     // - the pages and widgets it renders from need a fresh copy too.
     void refreshModuleSpecs()
+  },
+
+  moduleNotices: [],
+  noticesReadAt: 0,
+
+  markNoticesRead() {
+    set({ noticesReadAt: Date.now() })
+  },
+
+  clearModuleNotices() {
+    // Browser-local. The server's ring is a rolling history shared by every
+    // browser, and one person dismissing a list should not delete what another
+    // has not read yet.
+    set({ moduleNotices: [], noticesReadAt: Date.now() })
   },
 
   showNotice(kind, text) {

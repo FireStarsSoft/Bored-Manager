@@ -227,7 +227,7 @@ function DataStorageCard(): React.JSX.Element {
         title="Clear this module's stored data"
         message={
           confirmClear
-            ? `Delete every record ${confirmClear} has kept? Its settings and what it remembers about each machine stay. Anything it collected over time - daily figures, incident logs - is gone, and only what it collects from now on will be there.`
+            ? `Delete every record ${confirmClear} has kept? Its settings, its saved credentials and what it remembers about each machine all stay. Anything it collected over time - daily figures, incident logs - is gone, and only what it collects from now on will be there.`
             : ''
         }
         confirmLabel="Delete"
@@ -341,6 +341,26 @@ function ModuleStorageSection({
                     bytes={usage?.historyBytes ?? 0}
                     granted={grant.history.grantedBytes}
                   />
+                  {(usage?.secretEntries ?? 0) > 0 && (
+                    // Counted, never named or weighed: how much room a few
+                    // encrypted passwords take is not a number anyone acts on,
+                    // and a key can name the machine it belongs to. The
+                    // unreadable count is the one that matters - it means
+                    // data/secret.key is not the one they were written with,
+                    // and those credentials have to be entered again.
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span>Saved credentials</span>
+                      <span className="tabular-nums">
+                        {usage?.secretEntries ?? 0} of {grant.secrets.grantedEntries}
+                        {(usage?.secretsUnreadable ?? 0) > 0 && (
+                          <span className="text-destructive">
+                            {' '}
+                            - {usage?.secretsUnreadable} unreadable, re-enter them
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  )}
                   {grant.records.map((set) => {
                     const live = sets.find((entry) => entry.id === set.id)
                     return (

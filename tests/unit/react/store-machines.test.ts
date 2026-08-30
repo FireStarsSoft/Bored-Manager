@@ -70,7 +70,9 @@ const mocks = vi.hoisted(() => {
     },
     modules: {
       list: vi.fn(),
-      onListChanged: noopSubscription
+      onListChanged: noopSubscription,
+      onNotice: noopSubscription,
+      onNoticeBacklog: noopSubscription
     },
     terminals: {
       list: vi.fn(),

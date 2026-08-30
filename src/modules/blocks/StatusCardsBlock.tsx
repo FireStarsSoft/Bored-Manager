@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { SelectField } from '@/components/select-field'
+import { ATTENTION_ARIA, ATTENTION_CLASS, ATTENTION_LABEL } from '@/lib/attention'
 import { cn } from '@/lib/utils'
 import { BlockData, resolvePath } from '../binding'
 import { ActionButton } from '../action-runner'
@@ -40,6 +41,8 @@ interface CardModel {
   status: CardStatus
   subtitle: string
   note: string
+  /** This row's `attentionKey` read true - the one card worth walking over to. */
+  attention: boolean
   chips: Chip[]
   row: Row
 }
@@ -181,11 +184,21 @@ function StatusCardView({
 
   return (
     <Card
-      className={cn('gap-0 overflow-hidden p-0', block.rowDetail && 'cursor-pointer')}
+      className={cn(
+        'gap-0 overflow-hidden p-0',
+        block.rowDetail && 'cursor-pointer',
+        // The whole card, not just its title row: the tint there is already
+        // spoken for by `status`, and the two say different things.
+        card.attention && ATTENTION_CLASS
+      )}
+      {...(card.attention ? ATTENTION_ARIA : {})}
       onClick={block.rowDetail ? onOpen : undefined}
     >
       <div className={cn('flex items-center gap-1 border-b px-2 py-1', TITLE_TINT[card.status])}>
         <span className="mono min-w-0 flex-1 truncate text-xs font-medium">{card.title || '—'}</span>
+        {/* The ring and the pulse are both light; this is the same thing said
+            where a screen reader can reach it. */}
+        {card.attention && <span className="sr-only">{ATTENTION_LABEL}</span>}
         {card.subtitle !== '' && (
           <span className="shrink-0 text-[0.6875rem] tabular-nums opacity-80">{card.subtitle}</span>
         )}
@@ -336,6 +349,10 @@ function StatusCardsContent({
         status: toStatus(resolvePath(row, block.statusKey)),
         subtitle: subtitle == null ? '' : String(subtitle),
         note: note == null ? '' : String(note),
+        // Strictly `true`, the same reading a chip's `pinnedKey` gets: a row
+        // that happens to carry a non-empty string there is not a claim on
+        // the reader's eye.
+        attention: block.attentionKey ? resolvePath(row, block.attentionKey) === true : false,
         chips: toChips(resolvePath(row, block.items.key), block.items),
         row
       }

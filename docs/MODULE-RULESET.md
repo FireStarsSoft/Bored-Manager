@@ -63,6 +63,9 @@ Checked by `manifestProblems()` in `shared/modules.ts`. `apiVersion` must be **2
 | `storage.records[].maxMB` | number | yes | Ceiling 1024 per set. |
 | `storage.records[].retentionDays` | number | yes | Rows older than this are swept whether or not the set is near its cap. Ceiling 3650. |
 | `storage.records[].overflow` | `"evict-oldest"` \| `"refuse"` | no | What happens at the cap. Default `evict-oldest`, which drops whole day buckets from the far end — right for telemetry, where losing last year keeps this year. `refuse` fails the append instead, for a set where a silent hole would be worse than a loud error. |
+| `storage.secrets` | object | no | Credentials kept through `ctx.secretGet/secretSet`, encrypted at rest. Declare it when your module stores passwords or tokens; a module that never does can leave the whole thing out. |
+| `storage.secrets.maxEntries` | number | yes | How many credentials this module keeps. Default **32** (what a manifest with no `storage.secrets` is granted), ceiling **256**. |
+| `storage.secrets.maxValueKB` | number | no | Longest single value. Default **4**, which is also the ceiling — long enough for a certificate body and short enough that this cannot become general storage. |
 
 A request over a ceiling is **clamped, not refused**: a module that asks for a
 gigabyte of config is not malicious, it is optimistic, and making it
@@ -72,6 +75,8 @@ the ceiling did the cutting — so a module can say so in its own UI instead of
 believing it has room it does not have. What *is* refused is a block that cannot
 be read at all: a set with no id, two sets sharing one, a history stream
 belonging to another module.
+
+Secrets are budgeted by **count**, not by bytes, unlike everything else in the block. The number worth stating in a manifest is how many credentials a module keeps, which a reader can weigh before installing; a byte budget would say nothing useful and would invite the encrypted store to be used as a second config file. A manifest with no `storage.secrets` still gets the default store rather than none, so a first `secretSet` does not fail on a field its author never wrote — declaring one is how you ask for more, and how a user sees before installing that your module intends to hold credentials at all.
 
 Ids the app uses for itself and will not accept: `overview`, `packages`, `terminals`, `settings`, `core`, `app`, `module`, `modules`, `system`, `top`, `services`, `metrics`. The last four are about history: `system`, `top` and `services` are the streams the app fills itself, and the id doubles as a stream name — a module called `top` would append to the Overview's own history just by doing what every module does — while `metrics` is the folder those files live in (`data/metrics/`).
 
@@ -157,6 +162,11 @@ The worked original of this is [examples/hello/main/index.ts](examples/hello/mai
 | `recordAppend(setId, rows)` | Append dated rows to one of the sets declared in `storage.records`. Each row needs a numeric `t` in **epoch milliseconds** and may carry a `key` grouping it (a machine, an agent, a device). This is the store for anything that has to outlive the metrics window: `addHistory` is swept at `retentionHours`, which tops out at 48. Rejects on an undeclared set, a batch over 10 000 rows, a timestamp more than an hour in the future, and a full set declared `overflow: "refuse"`. |
 | `recordQuery(setId, query?)` | Read rows back. `{ from, to, key, order, limit, cursor }`; oldest first unless `order: "desc"`, at most 5000 a page, `next` carries the cursor for the following one. |
 | `recordDelete(setId, query?)` | Drop the rows a query names; answers how many went. |
+| `secretGet(key)` | Read back one credential, decrypted. `null` means nothing was ever stored under `key`; it **rejects** when something is there and this install can no longer read it, so a module can tell "never set" apart from "lost with `data/secret.key`" and ask for the right thing. **Fetch it where you use it and never keep it in a field** — whatever a module holds can end up in a `snapshots()` payload or a `handle()` reply, and both of those reach a browser. The app promises never to expose a secret by itself; it cannot promise the same about your own answers. |
+| `secretSet(key, value)` | Store or replace one credential, encrypted at rest with the install's own key. `key` matches `/^[A-Za-z0-9._@:/-]{1,128}$/` and may not contain `..`, so the natural shapes work (`machine/m1`, `host:port`, `user@address`) without a key ever reading like a path. Rejects rather than truncating a value over the grant's byte cap, and rejects when the store already holds as many entries as it was granted. |
+| `secretDelete(key)` | Forget one; resolves `false` when there was nothing under `key`. |
+| `secretList()` | Every key this module has stored, each with `updatedAt` and `readable` — **never a value**. Enough for your own settings page to say "saved" or "enter this one again" without plaintext going near a browser. |
+| `notify(notice)` | Say one thing to whoever is using the app, wherever they are in it. Rate-limited before it is sent: one per `key` per minute, ten per module per five minutes, and it answers `ok` / `too-soon` / `too-many` / `invalid` so you can log the difference. Raise one when something has **changed**, never on a cadence. Not an alarm - nothing reaches somebody who does not have the app open. |
 | `storageGrant()` | What the app agreed to keep for this module — the **granted** figures, never the requested ones, with `clampedBy` set where a request was cut down. |
 | `storageUsage()` | What this module is using right now, per set, with row counts and the span each covers. For a module that wants to show its own footprint. |
 | `isModuleEnabled(id)` | Whether another module is running, for an optional probe. Do **not** import that module's files. |
@@ -213,14 +223,14 @@ What revocation looks like depends on the member, because "stop touching the mac
 
 | Member | After the module stops |
 |---|---|
-| `exec`, `execSudo`, `stream`, `streamSudo`, `recordAppend`, `recordQuery`, `recordDelete`, `storageUsage` | reject with `module "<id>" is no longer running` |
+| `exec`, `execSudo`, `stream`, `streamSudo`, `recordAppend`, `recordQuery`, `recordDelete`, `secretGet`, `secretSet`, `secretDelete`, `secretList`, `storageUsage` | reject with `module "<id>" is no longer running` |
 | `handle`, `createPoller`, a poller's `start` | throw the same error |
 | `emit`, `addHistory`, `log`, `configSet`, `hostDataSet` | do nothing |
 | `configGet`, `hostDataGet`, `hostKey` | return `null` |
 | `storageGrant` | keeps answering with the grant this module was given |
 | `onConfigChange` | registers nothing and returns a no-op unsubscribe |
 
-The first two throw because a module has to be able to tell that its command did not run — a silent success would read as "the machine answered nothing". The record store rejects for the same reason from a different angle: a collector advances a cursor on the strength of a successful append, so an append that quietly did nothing would move that cursor past rows nothing kept, and the gap would never be noticed. `storageGrant` is the exception among them because reading a number that is no longer being spent against cannot hurt. The rest are quiet because their whole purpose under revocation is *not writing*, which doing nothing satisfies; and unlike a throw, doing nothing cannot escape a detached promise. The app logs the first such call against the module either way, so a leak is visible rather than silent.
+The first two throw because a module has to be able to tell that its command did not run — a silent success would read as "the machine answered nothing". The record store rejects for the same reason from a different angle: a collector advances a cursor on the strength of a successful append, so an append that quietly did nothing would move that cursor past rows nothing kept, and the gap would never be noticed. The secret store is in that tier rather than the quiet one for the third version of the same argument: a module told its credential was saved stops asking the user for it, and a `secretGet` that answered `null` after revocation would be indistinguishable from one that was never set — so a form would report success over a write that never happened, or a probe would authenticate with nothing. `storageGrant` is the exception among them because reading a number that is no longer being spent against cannot hurt. The rest are quiet because their whole purpose under revocation is *not writing*, which doing nothing satisfies; and unlike a throw, doing nothing cannot escape a detached promise. The app logs the first such call against the module either way, so a leak is visible rather than silent.
 
 Neither store is a cache. Read them into memory once and write when something changes; a `hostDataSet` per poll tick will write a file per second.
 
@@ -319,6 +329,7 @@ The import rules above are the compile-time half. This is the runtime half: what
 | Its own history | `ctx.addHistory` accepts `<id>` and `<id>-<name>`; `system`, `top`, `services` and another module's id all throw. A `{ "kind": "history" }` source may read its own streams or the app's three, never a third module's. |
 | Its own config and per-host data | `configGet/Set` and `hostDataGet/Set` are bound to `<id>`; there is no call that names another module's file. Both are capped at what the manifest was granted, 512 KB by default. |
 | Its own record sets | `recordAppend/Query/Delete` are bound to `<id>` and refuse a `setId` the manifest did not declare. They live under `data/module-data/<id>/records/`, so an uninstall takes them and a rolled-back upgrade restores them, without either needing to know they exist. |
+| Its own secrets | `secretGet/Set/Delete/List` are bound to `<id>`; there is no call that names another module's store. One document at `data/module-data/<id>/secrets/store.json`, in the same folder as the rest, so the install transaction already snapshots, rolls back and deletes it. Uninstalling takes it; the per-module **Clear** in Settings → Data & storage deliberately does not, because that button is one confirm away and is about rows a module accumulated, not about making somebody re-enter forty passwords. |
 | Its own folder | The installer compiles with a resolver that refuses anything outside the module folder and `shared/`. Nothing writes outside `modules/<id>/`, and a path that tries to escape it is refused rather than normalised. |
 | Its pollers and streams | Handed out by `ctx`, tracked by the app, force-stopped when the module deactivates. |
 | Its lifetime | `ctx` is revoked on deactivate; every member throws afterwards. |
@@ -420,6 +431,26 @@ Methods should return `{ ok: true }` or `{ ok: false, error: string }` (or throw
 ## Block types
 
 Every block is `{ "type": "…", … }`. Unknown `type` → installer error. A block that throws at runtime is isolated (the rest of the page still draws).
+
+### Attention
+
+Not a block type — a clause four of them share, listed first because the rule behind it applies to all of them. `stat`, `meter` and `pie` take an optional `attention` object; `statusCards` takes an `attentionKey` naming a boolean field on each row. Both say the same thing: **this one is owed the reader's eye right now**.
+
+| Prop | Type | Required |
+|---|---|---|
+| `source` | DataSource | yes — the same sources every other block reads |
+| `path` | string | no — applied **after** `source`, in addition to `source.path` |
+| `op` | `"exists"` \| `"eq"` \| `"gt"` | yes |
+| `value` | any | only for `eq` and `gt` |
+
+Exactly a [`conditional`](#conditional)'s `when`, down to being checked by the same validator: `exists` is not `null`/`undefined`, `eq` is `===`, `gt` is a numeric `>`. The difference is what it is for — `when` is required and decides *whether* a block renders, while `attention` is an optional extra on a block that renders perfectly well without one.
+
+**A spec says when; the app says what that looks like.** A module never picks a colour, a timing or an animation here, and there is no field to put one in. That is not something left half-finished — it is the point. A module that could choose its own would be competing with every other installed module for the same reader, and the loudest would win rather than the most important.
+
+Two rules follow from it, and they are yours to keep:
+
+- **Attention on everything is attention on nothing.** Use it for the few things that are genuinely urgent, not for everything already coloured `bad`. Cards sort worst-first and a meter past its threshold is already red; a page where every block asks has told the reader nothing about where to look first.
+- **The movement is an enhancement, never the message.** A reader who has asked their system for less motion sees only the still form, because the app honours `prefers-reduced-motion`. Whatever the block says standing still therefore has to carry the whole meaning on its own — so point `attention` at something the block is *already* showing (a bad status, a value over its limit), never at a fact that appears nowhere else.
 
 ### `section`
 
@@ -551,6 +582,7 @@ A labelled value, optionally with a sparkline.
 | `source` | DataSource | yes |
 | `format` | ValueFormat | yes (validator only errors if the value is *present and unknown*; still set it) |
 | `spark` | `{ source, key }` | no — `key` is the field inside each spark point |
+| `attention` | `{ source, path?, op, value? }` | no — see [Attention](#attention) |
 
 Minimal:
 
@@ -571,7 +603,8 @@ Full:
   "label": "Uptime",
   "source": { "kind": "stream", "event": "snapshot", "path": "uptimeLabel" },
   "format": "text",
-  "spark": { "source": { "kind": "stream", "event": "series" }, "key": "uptime" }
+  "spark": { "source": { "kind": "stream", "event": "series" }, "key": "uptime" },
+  "attention": { "source": { "kind": "stream", "event": "snapshot", "path": "degraded" }, "op": "eq", "value": true }
 }
 ```
 
@@ -585,6 +618,7 @@ A labelled bar. `max` defaults to **100**. The bar is `value / max`.
 | `source` | DataSource | yes |
 | `format` | ValueFormat | no |
 | `max` | number | no |
+| `attention` | `{ source, path?, op, value? }` | no — see [Attention](#attention) |
 
 Minimal:
 
@@ -605,7 +639,8 @@ Full:
   "label": "Memory",
   "source": { "kind": "core", "stream": "system", "path": "mem.used" },
   "format": "bytes",
-  "max": 17179869184
+  "max": 17179869184,
+  "attention": { "source": { "kind": "core", "stream": "system", "path": "mem.usedPct" }, "op": "gt", "value": 95 }
 }
 ```
 
@@ -691,6 +726,7 @@ A donut (part-of-whole snapshot). Not a `chart` kind: those are time series of `
 | `center` | `{ key, label? }` | no — number in the hole. Omit to sum the slices. `label` is the caption under that number. |
 | `emptyText` | string | no — shown when the object is missing or the centre is 0 |
 | `format` | ValueFormat | no — defaults to `number` |
+| `attention` | `{ source, path?, op, value? }` | no — see [Attention](#attention) |
 
 Zero slices still appear in the legend (so a missing colour means "none of these"). A widget draws a compact donut; a page draws a larger one.
 
@@ -720,7 +756,8 @@ Full (the Services module's Overview card):
     { "key": "degraded", "label": "Warning", "status": "warn" },
     { "key": "offline", "label": "Error", "status": "bad" },
     { "key": "unknown", "label": "Unknown", "status": "unknown" }
-  ]
+  ],
+  "attention": { "source": { "kind": "stream", "event": "hosts", "path": "counts.offline" }, "op": "gt", "value": 0 }
 }
 ```
 
@@ -888,6 +925,7 @@ One card per item in the resolved array, tinted by that item's own status. For a
 | `titleKey` | string | yes — printed in the title row |
 | `statusKey` | string | yes — `"ok"` \| `"warn"` \| `"bad"`; anything else is `unknown` (grey) |
 | `subtitleKey` | string | no — a short right-aligned summary in the title row (`"5/6 running"`) |
+| `attentionKey` | string | no — a **boolean** field on the item; a card whose value is `true` draws attention to itself. See [Attention](#attention) |
 | `note` | `{ key, label?, startOpen? }` | no — a collapsible line under the title. No chevron is drawn when that item's note is empty. |
 | `items` | see below | yes — the chips inside the card |
 | `columns` | `{ default?, min?, max? }` | no — default 4, 1, 8. The reader picks a count in the toolbar; a widget is clamped to 2. |
@@ -900,6 +938,8 @@ One card per item in the resolved array, tinted by that item's own status. For a
 A chip is plain text (`String(labelKey)`) unless its entry also has a `formatKey` field (default `format`) naming a `ValueFormat` — then `labelKey` is a static prefix instead (may be empty) and the raw value at `valueKey` (default `value`) is rendered through it, e.g. `{ "label": "seen", "value": 1712345678000, "format": "time" }` reads "seen 14:32:10" in the viewer's own locale. This is the one way to put a timestamp in a chip without pre-formatting it server-side — see the `ValueFormat` note on `time`/`datetime` above.
 
 Cards sort worst-first (`bad`, `warn`, `unknown`, `ok`) and then by title, numerically when the title is an IPv4 address. Chips sort pinned-first, then by the same status order. Colours come from the theme tokens, so a `statusCards` block cannot pick its own — send a status, not a colour.
+
+`attentionKey` is the wall's version of the `attention` clause on the single-value blocks, and it is per **card** rather than per wall on purpose: a rack with one failed node should point at that node, not move forty cards at once. It is a sibling of `pinnedKey` in that it is a boolean your collector puts on the item — the module decides *which* card is urgent and the app decides what urgent looks like, including dropping the movement for a reader who has asked their system for reduced motion. Set it for the few that need somebody now, not for everything that is `bad`: the wall already sorts those to the front, and a wall where every card asks has said nothing about which one to open.
 
 Minimal:
 
@@ -924,6 +964,7 @@ Full (the Services module's wall):
   "titleKey": "ip",
   "statusKey": "status",
   "subtitleKey": "summary",
+  "attentionKey": "unreachable",
   "note": { "key": "note", "label": "Notes" },
   "items": {
     "key": "services",
@@ -1284,7 +1325,8 @@ Archive size cap: **50 MB**. Download timeout: **5 minutes**.
 ## Versioning
 
 - Use semantic versioning, independent of the app's version.
-- Raise `minAppVersion` when you start using something a newer app added (a new `ctx` member, a new block type, a new icon). It is the only thing that stops your module being installed somewhere it cannot work.
+- Raise `minAppVersion` when you start using something a newer app added (a new `ctx` member, a new block type, a new block field, a new manifest field, a new icon). It is the only thing that stops your module being installed somewhere it cannot work.
+- **This applies to things an older app accepts without complaining, which is most of them.** `manifestProblems()` and `specProblems()` check the fields they know and ignore the rest, so a manifest declaring `storage.secrets` and a spec carrying an `attention` clause install and render fine on an app that predates both — minus the behaviour they were asking for. That is deliberate, and it is what lets a new field reach every module repository without an `apiVersion` bump; it also means nothing will tell you the module is running half-dressed. `minAppVersion` is where you say it: **0.6.0** for a module whose page depends on a credential being stored (`ctx.secretGet` and friends, and `storage.secrets`) or on a block drawing attention to itself (`attention`, `attentionKey`), **0.5.0** for the `storage` block and the record store, **0.4.0** for `ctx.streamActive` and `onConfigChange`. A missing `ctx` member is the loud half of the same problem — a call into `undefined` throws where a spec field merely does nothing.
 - Keep `CHANGELOG.md` current: it is what the user reads in Settings → Modules → Details before overwriting a working module.
 
 ## Packaging

@@ -30,6 +30,7 @@ import {
   openCommandPalette,
   type PaletteEntry
 } from '@/components/command-palette'
+import { NoticeBell } from '@/components/notice-bell'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { OverviewTab } from '@/tabs/OverviewTab'
 import { PackagesTab } from '@/tabs/PackagesTab'
@@ -278,6 +279,7 @@ export function Dashboard(): React.JSX.Element {
                 {PALETTE_SHORTCUT}
               </kbd>
             </Button>
+            <NoticeBell />
             <ThemeToggle />
           </div>
         </header>

@@ -61,6 +61,7 @@ import {
 } from './github'
 import type { ModulesHost } from './modules-host'
 import { moduleFolderHash, modulesDir, moduleDir } from './modules-host'
+import { moduleSecrets } from './module-secrets'
 import { backupFile, writeAtomicPrivateFile } from './private-file'
 import { getCatalog } from './registry'
 import {
@@ -2307,6 +2308,11 @@ export class ModuleInstallerService {
 
       writeJournal(journal, 'updating-state')
       deleteModuleConfig(id)
+      // Said out loud rather than left to `deleteModuleData`'s recursive
+      // remove, which does take the folder with it: this also drops the
+      // parsed copy the secret store is holding, so a module's credentials
+      // stop existing in the heap at the moment it stops existing on disk.
+      moduleSecrets.clear(id)
       deleteModuleData(id)
       await this.host.forget(id)
       writeJournal(journal, 'committed')

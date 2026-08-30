@@ -130,7 +130,7 @@ Four commands, and when each is the right one:
 |---|---|---|
 | `node scripts/sync-sdk.mjs --check` | no | in CI, and first in `npm run check`: did someone edit a copy? |
 | `node scripts/sync-sdk.mjs` | yes | after a merge conflict mangled one; re-fetches at the current pin |
-| `node scripts/sync-sdk.mjs --ref v0.5.0` | yes | move the pin to a new app release, then `npm run check` |
+| `node scripts/sync-sdk.mjs --ref v0.6.0` | yes | move the pin to a new app release, then `npm run check` |
 | `node scripts/sync-sdk.mjs --against main` | yes | what has the app changed since the pin? Run weekly by `sdk-drift.yml` |
 
 `--check` runs first in `npm run check` on purpose: everything after it

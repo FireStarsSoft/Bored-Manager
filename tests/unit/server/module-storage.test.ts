@@ -89,6 +89,38 @@ describe('grantFor: a module asks, the app decides', () => {
   it('defaults overflow to evicting the oldest rather than failing the write', () => {
     expect(grantFor(manifest('m', [daily])).records[0].overflow).toBe('evict-oldest')
   })
+
+  /**
+   * The secret store is budgeted by entry count rather than by bytes, so its
+   * half of the grant looks nothing like the others - but it clamps by the
+   * same rule, and an undeclared module still gets a small store so a first
+   * `secretSet` does not fail on a manifest field its author never knew about.
+   */
+  it('gives an undeclared module the default secret store', () => {
+    const grant = grantFor(manifest('plain'))
+    expect(grant.secrets).toEqual({
+      requestedEntries: MODULE_STORAGE_DEFAULTS.secretEntries,
+      grantedEntries: MODULE_STORAGE_DEFAULTS.secretEntries,
+      valueBytes: MODULE_STORAGE_DEFAULTS.secretValueBytes
+    })
+  })
+
+  it('grants a declared secret store what it asked for, up to the ceiling', () => {
+    const modest = manifest('modest')
+    modest.storage = { secrets: { maxEntries: 4, maxValueKB: 1 } }
+    expect(grantFor(modest).secrets).toEqual({
+      requestedEntries: 4,
+      grantedEntries: 4,
+      valueBytes: 1024
+    })
+
+    const greedy = manifest('greedy')
+    greedy.storage = { secrets: { maxEntries: 100_000 } }
+    const grant = grantFor(greedy).secrets
+    expect(grant.grantedEntries).toBe(MODULE_STORAGE_CEILINGS.secretEntries)
+    expect(grant.requestedEntries).toBeGreaterThan(grant.grantedEntries)
+    expect(grant.clampedBy).toBe('ceiling')
+  })
 })
 
 describe('ModuleStorage: records', () => {

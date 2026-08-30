@@ -6,13 +6,22 @@ import {
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type AppSettings } from '@shared/types'
-import type { ModuleManifest, ModuleStreamHandle } from '@shared/modules'
+import {
+  MODULE_STORAGE_DEFAULTS,
+  type ModuleManifest,
+  type ModuleSecretEntry,
+  type ModuleStorageGrant,
+  type ModuleStorageUsage,
+  type ModuleStreamHandle
+} from '@shared/modules'
 import {
   moduleFolderHash,
   ModulesHost,
   moduleSurfaceActive,
   type ModuleMachineRuntime
 } from '../../../server/services/modules-host'
+import { moduleSecrets } from '../../../server/services/module-secrets'
+import { resetSecretKeyCacheForTests } from '../../../server/services/secret'
 import { resetStoreCacheForTests } from '../../../server/services/store'
 import { createTestTempDir, type TestTempDir } from '../../helpers/temp-dir'
 
@@ -1091,5 +1100,145 @@ describe('what counts as a command the module left running', () => {
       'module race-module on local: 1 command(s) still running after dispose() - killing them'
     ])
     expect(stream.kills).toBe(1)
+  })
+})
+
+/**
+ * The four secret members a module reaches through its context, and the one
+ * rule that separates them from `emit`/`log`: they **reject** once the module
+ * has stopped rather than going quiet. A module told its credential was saved
+ * stops asking the user for it, so a `secretSet` that silently did nothing
+ * would lose a password the user believes they have entered.
+ */
+describe('the secret store a module reaches through its context', () => {
+  interface SecretCtx {
+    secretGet(key: string): Promise<string | null>
+    secretSet(key: string, value: string): Promise<void>
+    secretDelete(key: string): Promise<boolean>
+    secretList(): Promise<ModuleSecretEntry[]>
+    storageGrant(): ModuleStorageGrant
+    storageUsage(): Promise<ModuleStorageUsage>
+  }
+
+  /**
+   * Like `makeHost()`, but with a history service that can answer
+   * `moduleBytes` - `storageUsage()` asks it for the module's share of the
+   * metrics store before it reports anything else.
+   */
+  async function liveCtx(): Promise<{ host: ModulesHost; ctx: SecretCtx }> {
+    writeModule()
+    compileAs('export default (ctx) => { globalThis.__moduleCtx = ctx; return { dispose() {} } }')
+    const host = new ModulesHost(
+      { add: vi.fn(), moduleBytes: vi.fn(() => 0) } as never,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn()
+    )
+    host.init([])
+    host.configure({} as AppSettings, new Set())
+    await host.apply()
+    expect(host.isLive('race-module')).toBe(true)
+    return { host, ctx: (globalThis as Record<string, unknown>)['__moduleCtx'] as SecretCtx }
+  }
+
+  beforeEach(() => {
+    // The install key is cached process-wide; each test gets its own BM_APP_ROOT.
+    resetSecretKeyCacheForTests()
+  })
+
+  afterEach(() => {
+    resetSecretKeyCacheForTests()
+    delete (globalThis as Record<string, unknown>)['__moduleCtx']
+  })
+
+  it('offers all four members on a live context', async () => {
+    const { ctx } = await liveCtx()
+    for (const member of ['secretGet', 'secretSet', 'secretDelete', 'secretList'] as const) {
+      expect(typeof ctx[member]).toBe('function')
+    }
+  })
+
+  it('round-trips a credential and lists it without its value', async () => {
+    const { ctx } = await liveCtx()
+
+    await ctx.secretSet('machine/alpha/root', 'hunter2')
+    await expect(ctx.secretGet('machine/alpha/root')).resolves.toBe('hunter2')
+    await expect(ctx.secretGet('machine/beta/root')).resolves.toBeNull()
+
+    const listed = await ctx.secretList()
+    expect(listed).toEqual([
+      { key: 'machine/alpha/root', updatedAt: expect.any(Number), readable: true }
+    ])
+    expect(JSON.stringify(listed)).not.toContain('hunter2')
+
+    await expect(ctx.secretDelete('machine/alpha/root')).resolves.toBe(true)
+    await expect(ctx.secretDelete('machine/alpha/root')).resolves.toBe(false)
+  })
+
+  it('validates the key and enforces the grant, through the context as through the store', async () => {
+    const { ctx } = await liveCtx()
+
+    await expect(ctx.secretSet('has space', 'v')).rejects.toThrow(/secret key/)
+    await expect(ctx.secretGet('..')).rejects.toThrow(/secret key/)
+    await expect(
+      ctx.secretSet('big', 'x'.repeat(MODULE_STORAGE_DEFAULTS.secretValueBytes + 1))
+    ).rejects.toThrow(/this module may store/)
+    await expect(ctx.secretList()).resolves.toEqual([])
+  })
+
+  it('reports the secret grant through storageGrant()', async () => {
+    const { ctx } = await liveCtx()
+
+    const grant = ctx.storageGrant()
+    expect(grant.secrets).toEqual({
+      requestedEntries: MODULE_STORAGE_DEFAULTS.secretEntries,
+      grantedEntries: MODULE_STORAGE_DEFAULTS.secretEntries,
+      valueBytes: MODULE_STORAGE_DEFAULTS.secretValueBytes
+    })
+  })
+
+  it('counts stored and unreadable secrets in storageUsage(), and never names them', async () => {
+    const { ctx } = await liveCtx()
+
+    await ctx.secretSet('machine/10.0.0.5/root', 'a')
+    await ctx.secretSet('machine/10.0.0.6/root', 'b')
+    const usage = await ctx.storageUsage()
+    expect(usage.secretEntries).toBe(2)
+    expect(usage.secretsUnreadable).toBe(0)
+    // A key like `machine/10.0.0.5/root` is itself worth not printing.
+    expect(JSON.stringify(usage)).not.toContain('10.0.0.5')
+
+    // A replaced data/secret.key leaves both stored and neither readable.
+    // `reload()` stands in for the restart that would really follow one: the
+    // readability of an entry is decided when its document is parsed, and the
+    // key is written once at first boot and never rotated.
+    writeFileSync(join(temp.path, 'data', 'secret.key'), Buffer.alloc(32, 9))
+    resetSecretKeyCacheForTests()
+    moduleSecrets.reload()
+    await expect(ctx.secretGet('machine/10.0.0.5/root')).rejects.toThrow(/cannot be decrypted/)
+    const after = await ctx.storageUsage()
+    expect(after.secretEntries).toBe(2)
+    expect(after.secretsUnreadable).toBe(2)
+    expect((await ctx.secretList()).every((entry) => entry.readable)).toBe(false)
+  })
+
+  it('rejects every secret member once the module has stopped, rather than going quiet', async () => {
+    const { host, ctx } = await liveCtx()
+    await ctx.secretSet('kept', 'value')
+
+    await host.setEnabled('race-module', false)
+
+    await expect(ctx.secretGet('kept')).rejects.toThrow(/no longer running/)
+    await expect(ctx.secretSet('kept', 'overwritten')).rejects.toThrow(/no longer running/)
+    await expect(ctx.secretDelete('kept')).rejects.toThrow(/no longer running/)
+    await expect(ctx.secretList()).rejects.toThrow(/no longer running/)
+    // `storageUsage` is in the same tier; `storageGrant` deliberately is not,
+    // because reading a number the app agreed to harms nothing.
+    await expect(ctx.storageUsage()).rejects.toThrow(/no longer running/)
+    expect(ctx.storageGrant().secrets.grantedEntries).toBe(MODULE_STORAGE_DEFAULTS.secretEntries)
+
+    // The refused write really did not happen: the stored value is untouched.
+    await expect(moduleSecrets.get('race-module', 'kept')).resolves.toBe('value')
   })
 })

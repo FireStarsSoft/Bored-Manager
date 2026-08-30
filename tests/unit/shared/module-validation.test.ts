@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { specProblems } from '@shared/module-ui'
-import { MODULE_API_VERSION, manifestProblems, type ModuleManifest } from '@shared/modules'
+import {
+  MODULE_API_VERSION,
+  manifestProblems,
+  storageProblems,
+  type ModuleManifest
+} from '@shared/modules'
 
 const manifest: ModuleManifest = {
   apiVersion: MODULE_API_VERSION,
@@ -473,5 +478,248 @@ describe('section slowAt', () => {
       withStream
     )
     expect(problems).toEqual([])
+  })
+})
+
+/**
+ * `storage.secrets` is declared apart from `storage.config` because the two
+ * have opposite rules, and it is budgeted by entry count rather than by bytes:
+ * the number that matters is how many credentials a module keeps, not how much
+ * room it would like.
+ */
+describe('storage.secrets declaration', () => {
+  it('accepts a well-formed block, with and without maxValueKB', () => {
+    expect(storageProblems({ secrets: { maxEntries: 8 } }, 'test-module')).toEqual([])
+    expect(storageProblems({ secrets: { maxEntries: 8, maxValueKB: 2 } }, 'test-module')).toEqual([])
+    // A number over the ceiling is clamped at grant time, never rejected here:
+    // a module is not made uninstallable by a figure somebody guessed.
+    expect(storageProblems({ secrets: { maxEntries: 100_000 } }, 'test-module')).toEqual([])
+  })
+
+  it('does not require the block at all', () => {
+    expect(storageProblems(undefined, 'test-module')).toEqual([])
+    expect(storageProblems({ config: { maxKB: 16 } }, 'test-module')).toEqual([])
+    expect(storageProblems({}, 'test-module')).toEqual([])
+  })
+
+  it('names what is wrong instead of throwing', () => {
+    expect(storageProblems({ secrets: 'yes please' }, 'test-module')).toEqual([
+      'storage.secrets is not an object'
+    ])
+    expect(storageProblems({ secrets: [] }, 'test-module')).toEqual([
+      'storage.secrets is not an object'
+    ])
+    expect(storageProblems({ secrets: {} }, 'test-module')).toEqual([
+      'storage.secrets.maxEntries is not a number'
+    ])
+    expect(storageProblems({ secrets: { maxEntries: '8' } }, 'test-module')).toEqual([
+      'storage.secrets.maxEntries is not a number'
+    ])
+    expect(storageProblems({ secrets: { maxEntries: 1.5 } }, 'test-module')).toEqual([
+      'storage.secrets.maxEntries is not a whole number'
+    ])
+    expect(storageProblems({ secrets: { maxEntries: 0 } }, 'test-module')).toEqual([
+      'storage.secrets.maxEntries is not greater than zero'
+    ])
+    expect(storageProblems({ secrets: { maxEntries: 4, maxValueKB: 'big' } }, 'test-module')).toEqual(
+      ['storage.secrets.maxValueKB is not a number']
+    )
+    expect(storageProblems({ secrets: { maxEntries: 4, maxValueKB: -1 } }, 'test-module')).toEqual([
+      'storage.secrets.maxValueKB is not greater than zero'
+    ])
+  })
+
+  it('reaches a whole manifest through manifestProblems', () => {
+    expect(manifestProblems({ ...manifest, storage: { secrets: { maxEntries: 4 } } })).toEqual([])
+    expect(
+      manifestProblems({ ...manifest, storage: { secrets: { maxEntries: 'lots' } } })
+    ).toContain('storage.secrets.maxEntries is not a number')
+  })
+})
+
+/**
+ * A spec says *when* something is urgent; the app decides what urgent looks
+ * like. A module never picks a colour, a timing or an animation, so the whole
+ * clause is `source`/`path`/`op`/`value` and nothing else.
+ */
+describe('attention on meter, stat and pie', () => {
+  const withStream: ModuleManifest = {
+    ...manifest,
+    streams: [{ event: 'fans', kind: 'latest' }]
+  }
+  const meter = (attention?: unknown): Record<string, unknown> => ({
+    blocks: [
+      {
+        type: 'meter',
+        label: 'CPU',
+        source: { kind: 'core', stream: 'system' },
+        ...(attention === undefined ? {} : { attention })
+      }
+    ]
+  })
+
+  it('accepts a well-formed clause on all three block types', () => {
+    const problems = specProblems(
+      {
+        blocks: [
+          {
+            type: 'meter',
+            label: 'CPU',
+            source: { kind: 'core', stream: 'system' },
+            attention: { source: { kind: 'core', stream: 'system' }, path: 'cpu', op: 'gt', value: 90 }
+          },
+          {
+            type: 'stat',
+            label: 'Fans',
+            source: { kind: 'core', stream: 'system' },
+            format: 'number',
+            attention: { source: { kind: 'stream', event: 'fans', path: 'failed' }, op: 'exists' }
+          },
+          {
+            type: 'pie',
+            source: { kind: 'core', stream: 'system' },
+            slices: [{ key: 'used', label: 'Used', status: 'bad' }],
+            attention: { source: { kind: 'core', stream: 'system' }, op: 'eq', value: 'critical' }
+          }
+        ]
+      },
+      withStream
+    )
+    expect(problems).toEqual([])
+  })
+
+  it('does not require attention at all', () => {
+    expect(specProblems(meter(), manifest)).toEqual([])
+  })
+
+  it('rejects a bad op, a bad source and a clause that is not an object', () => {
+    const problems = specProblems(
+      {
+        blocks: [
+          {
+            type: 'meter',
+            label: 'A',
+            source: { kind: 'core', stream: 'system' },
+            attention: { source: { kind: 'core', stream: 'system' }, op: 'lt' }
+          },
+          {
+            type: 'stat',
+            label: 'B',
+            source: { kind: 'core', stream: 'system' },
+            format: 'number',
+            attention: { source: { kind: 'nonsense' }, op: 'gt' }
+          },
+          {
+            type: 'pie',
+            source: { kind: 'core', stream: 'system' },
+            slices: [{ key: 'k', label: 'L', status: 'ok' }],
+            attention: 'always'
+          }
+        ]
+      },
+      manifest
+    )
+    expect(problems).toEqual(
+      expect.arrayContaining([
+        'blocks[0].attention.op must be exists, eq or gt',
+        'blocks[1].attention.source.kind "nonsense" is not a data source kind',
+        'blocks[2].attention is not an object'
+      ])
+    )
+  })
+
+  it('rejects a clause with no source, and a non-string path', () => {
+    expect(specProblems(meter({ op: 'exists' }), manifest)).toContain(
+      'blocks[0].attention.source is missing'
+    )
+    expect(
+      specProblems(
+        meter({ source: { kind: 'core', stream: 'system' }, path: 7, op: 'exists' }),
+        manifest
+      )
+    ).toContain('blocks[0].attention.path is not a string')
+  })
+
+  it('rejects a stream the manifest never declared, the same as any other source', () => {
+    expect(
+      specProblems(meter({ source: { kind: 'stream', event: 'ghost' }, op: 'exists' }), withStream)
+    ).toContain('blocks[0].attention.source: stream "ghost" is not declared in manifest.streams')
+  })
+})
+
+describe('attentionKey on statusCards', () => {
+  const cards = (attentionKey?: unknown): Record<string, unknown> => ({
+    blocks: [
+      {
+        type: 'statusCards',
+        source: { kind: 'core', stream: 'system' },
+        rowKey: 'id',
+        titleKey: 'name',
+        statusKey: 'status',
+        items: { key: 'chips' },
+        ...(attentionKey === undefined ? {} : { attentionKey })
+      }
+    ]
+  })
+
+  it('accepts a string naming a per-row boolean field, and does not require one', () => {
+    expect(specProblems(cards('urgent'), manifest)).toEqual([])
+    expect(specProblems(cards(), manifest)).toEqual([])
+  })
+
+  it('rejects a number', () => {
+    expect(specProblems(cards(1), manifest)).toContain('blocks[0].attentionKey is not a string')
+    expect(specProblems(cards(true), manifest)).toContain('blocks[0].attentionKey is not a string')
+  })
+})
+
+/**
+ * The property that makes `attention`, `attentionKey` and every later optional
+ * addition safe to ship without an apiVersion bump: an older app reading a
+ * newer module's spec ignores the fields it does not know instead of refusing
+ * the whole page. `minAppVersion` is how a module says it needs the newer
+ * behaviour; the validator's job is only not to stand in the way.
+ */
+describe('forward compatibility of a spec', () => {
+  it('passes a known block type carrying fields this app has never heard of', () => {
+    const problems = specProblems(
+      {
+        blocks: [
+          {
+            type: 'meter',
+            label: 'CPU',
+            source: { kind: 'core', stream: 'system' },
+            attention: { source: { kind: 'core', stream: 'system' }, op: 'gt', value: 90 },
+            // Whatever some future release adds next.
+            shimmer: 'rainbow',
+            attentionStyle: { pulseMs: 400, tone: 'danger' },
+            futureThing: [{ deeply: ['nested'] }]
+          },
+          {
+            type: 'statusCards',
+            source: { kind: 'core', stream: 'system' },
+            rowKey: 'id',
+            titleKey: 'name',
+            statusKey: 'status',
+            attentionKey: 'urgent',
+            items: { key: 'chips', somethingNew: 'ignored' },
+            escalation: 'loud'
+          }
+        ],
+        somethingNewAtTheTop: true
+      },
+      manifest
+    )
+    expect(problems).toEqual([])
+  })
+
+  it('still refuses a block type it does not know, which is not the same thing', () => {
+    expect(specProblems({ blocks: [{ type: 'hologram' }] }, manifest)).toContain(
+      'blocks[0].type "hologram" is not a known block type'
+    )
+  })
+
+  it('lets a manifest carry an unknown top-level field', () => {
+    expect(manifestProblems({ ...manifest, somethingNewEntirely: { a: 1 } })).toEqual([])
   })
 })

@@ -95,7 +95,7 @@ memorising:
 7. **Commit**, then tag and push:
 
    ```bash
-   git tag v0.5.0
+   git tag v0.6.0
    git push origin main --follow-tags
    ```
 
@@ -191,10 +191,18 @@ In **this** repository, after the module's release is published:
 }
 ```
 
-Only those four fields move. `registry/modules.json` on `main` **is** the
-catalog every install reads, live and without an app release — which is the
-whole benefit and the whole risk. An entry naming an asset that does not exist
-is a 404 in everyone's Settings until the release catches up.
+Those four fields move every time. **`minAppVersion` moves too, whenever the
+release raised it** — and forgetting it is worse than it looks, because the
+catalog entry is what the Update button reads, not the manifest inside the
+archive. An entry still claiming `0.4.0` for a module that now needs `0.6.0`
+lights the button up for everyone on the older app, downloads the zip, and
+fails at grading: the one case the dimmed-button-with-a-reason design exists
+to prevent.
+
+`registry/modules.json` on `main` **is** the catalog every install reads, live
+and without an app release — which is the whole benefit and the whole risk. An
+entry naming an asset that does not exist is a 404 in everyone's Settings until
+the release catches up.
 
 ### 5.2 Adding or removing a first-party module
 

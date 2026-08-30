@@ -102,6 +102,8 @@ The renderer only knows the types listed in `shared/module-ui.ts`. A new one is 
 
 Do not execute anything from the spec. Blocks only *declare* data sources and methods; `binding.ts` and `action-runner.tsx` are the only places that call them.
 
+Adding an optional **field** to an existing block is the same four stops without step 3, and it needs no `MODULE_API_VERSION` bump: `specProblems()` validates what it knows and never rejects a spec for carrying more, so an older renderer draws the block and ignores the field. The cost is that it fails quietly there, which is what `minAppVersion` is for — say so in the module rule set's [Versioning](MODULE-RULESET.md#versioning) list when you add one.
+
 ## Adding a setting
 
 1. Add the field to `AppSettings` and to `DEFAULT_SETTINGS` in `shared/types.ts`.

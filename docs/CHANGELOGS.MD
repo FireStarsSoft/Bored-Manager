@@ -2,6 +2,36 @@
 
 All notable changes to Bored Manager. Each module keeps its own changelog, in its own repository, because module versions are independent of the app's - and since 0.4.3 every module is developed outside this one. Settings → Modules → Details shows an installed module's copy without going there.
 
+## 0.6.0
+
+**A module can keep a credential without writing it down in the clear, and a block can say that something is urgent without deciding what urgent looks like.**
+
+- **And a place to read what you missed.** A toast is gone in seconds, which
+  is fine for "you did that" and useless for "your rack went critical at three
+  in the morning". A bell in the header keeps the recent ones, and a browser
+  that connects is sent the backlog as its own event rather than as a burst of
+  toasts for things that already happened. Held in memory only, on purpose:
+  these describe what is true now, and a module re-announces anything still
+  true after a restart, so persisting them would mean greeting somebody with
+  alarms for problems that were fixed while the server was down.
+- **A module can say something to whoever is using the app**, from wherever
+  they happen to be in it. A module's findings live on its own pages, so a BMC
+  fleet going critical used to be invisible to anybody looking at a terminal.
+  `ctx.notify` fixes that, and is rate-limited before it is sent at all - one
+  notice per key per minute, ten per module per five minutes - because the
+  obvious place for an author to put one is inside a poller, and toasts stack.
+  A module is told which of those happened rather than left to assume it was
+  heard. It is not an alarm: desktop notifications need a secure context and
+  this app is normally reached over plain HTTP on a LAN address, so nothing
+  reaches somebody who does not have it open.
+- **Modules get a secret store, so a password stops living in a settings file.** `ctx.secretGet`, `secretSet`, `secretDelete` and `secretList` keep values in `data/module-data/<id>/secrets/store.json`, encrypted with the install's own `data/secret.key` - the key that has always covered saved SSH passwords and the session cookie, now offered to a module as well. The motivating case is BMC: it had to write IPMI passwords into `data/user-settings/module-config/bmc.json` in clear text and was honest enough to say so on its own page, because the app offered it nothing better. `configSet` was never wrong for what it is - one readable JSON document the user may open, hand-edit and back up - and every word of that describes the wrong place for a credential.
+- **A value goes out one key at a time.** `secretList()` answers with keys, when each was last written and whether it can still be read, and never with values, so a module's own settings page can say "saved" without the plaintext travelling anywhere near a browser. What the app can promise is that it never hands a secret to the renderer on a module's behalf; a module that puts one in a `snapshots()` payload or a `handle()` reply has done that itself, which is why the rule for module authors is to fetch at the point of use and never keep one in a field.
+- **How much a module may keep is declared and granted, like the rest of `storage`.** `storage.secrets.maxEntries`, with an optional `maxValueKB`, is the ask; the app grants 32 entries of 4 KB to a module that declares nothing, clamps at 256, and answers through `ctx.storageGrant().secrets` with what was actually kept rather than what was requested. Counted rather than weighed, because the question worth asking about a module is how many credentials it keeps and not how much room it wants - a byte budget would invite an encrypted store to be used as general storage, which is not what this is for. The undeclared default is deliberate too: a first `secretSet` should not fail on a manifest field its author had no reason to know about.
+- **Losing `data/secret.key` is reported rather than rounded down to "nothing was ever set".** That key is not rotated and has no envelope, so a fresh install, or a `data/` restored without it, leaves every stored value undecryptable at once. An entry in that state is kept instead of dropped: `secretList()` marks it unreadable, `secretGet` rejects instead of answering `null`, and the storage figures say how many of a module's secrets this install can still read - never their keys, since a key like `machine/10.0.0.5/root` is itself worth not printing. A module can therefore ask for that one credential again. Collapsing the two answers into one would have it authenticate with an empty password over and over instead, and repeated bad credentials is how a BMC account gets locked out.
+- **Clearing a module's stored data leaves its secrets alone.** The per-module Clear in Settings → Data & storage is one confirm away and is meant for rows a module accumulated; somebody tidying those up is not asking to re-enter forty IPMI passwords afterwards. Uninstalling does take them, because the whole folder goes, and that is the one case where losing them is what was asked for.
+- **A block can ask for attention, and the app - not the module - decides what that looks like.** `meter`, `stat` and `pie` take an optional `attention` clause, the same `{ source, path, op, value }` shape as a `conditional`'s `when` and checked by the same validator; `statusCards` takes an `attentionKey` naming a boolean field on each row, so a rack with one failed node points at that node instead of moving forty cards at once. A spec says *when* something is urgent, in data, and never picks a colour, a timing or an animation - a module that could pick its own would be competing with every other module for the reader's eye, and the loudest would win rather than the most important. The movement is an enhancement and never the message: it is dropped for a reader whose system asks for reduced motion, so whatever the block says while it is still has to carry the same meaning on its own. Attention on everything is attention on nothing, and that part is the spec author's to get right.
+- **No `MODULE_API_VERSION` bump, on purpose.** Second release running, same reason. `manifestProblems()` and `specProblems()` validate the fields they know and ignore the rest, so a manifest carrying `storage.secrets` and a spec carrying an `attention` clause both install and render on an app that has never heard of either, minus the behaviour they asked for. That is what lets both reach the nine module repositories without one - and a bump would have stopped every installed module until its own repository re-released. `minAppVersion` is how a module says it actually needs them: declare `0.6.0` when a page depends on a credential being stored or on a bar drawing attention to itself, and an older app refuses the install rather than running it half-working.
+
 ## 0.5.0
 
 **Modules stop guessing how much of your disk they may use: they declare it, the app grants it, and Settings shows every one of them against its grant. Services leaves both lists and is installed by name instead.**

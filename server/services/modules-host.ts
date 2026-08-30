@@ -36,6 +36,9 @@ import { runAsModule } from './module-attribution'
 import { Poller } from './poller'
 import type { MetricsHistoryService } from './history'
 import { compileModule } from './module-compiler'
+import { ModuleNotices } from './module-notices'
+import type { ModuleNoticeEvent } from '@shared/modules'
+import { moduleSecrets } from './module-secrets'
 import { grantFor, moduleStorage } from './module-storage'
 import {
   appRoot,
@@ -505,7 +508,13 @@ export class ModulesHost {
     ) => void
   ) {
     this.legacyRuntime = { id: LEGACY_MACHINE_ID, manager: connection, history }
+    // Delivered to every connected browser rather than only to the ones
+    // showing this module: the whole point of a notice is that it reaches
+    // somebody who is looking at something else.
+    this.notices = new ModuleNotices((notice) => this.send('push:module-notice', notice))
   }
+
+  private readonly notices: ModuleNotices
 
   /**
    * Read the registry, reconcile it with what is on disk and hash every module.
@@ -1041,6 +1050,11 @@ export class ModulesHost {
    * the installed set changes, because a grant is read off a manifest and a
    * module that was just upgraded may be asking for something different.
    */
+  /** Every notice still in the ring, oldest first - for a browser just arriving. */
+  recentNotices(): ModuleNoticeEvent[] {
+    return this.notices.recent()
+  }
+
   refreshStorageGrants(): void {
     moduleStorage.setManifests(
       [...this.compiled.values()].map((loaded) => loaded.manifest).filter((m) => m?.id != null)
@@ -1093,7 +1107,14 @@ export class ModulesHost {
       this.sourceHashes.delete(id)
       this.loadedActivate.delete(id)
       this.specsCache.delete(id)
+      this.notices.forget(id)
       this.persist()
+      // A forgotten module must stop being accounted for as well as stop
+      // running. Without this its storage grant survives, so `modules:storage`
+      // keeps sending Settings a row for something that is not installed - and
+      // the secret store keeps a parsed copy of its credentials in the heap
+      // until a reinstall or a restart clears it.
+      this.refreshStorageGrants()
     })
   }
 
@@ -2072,6 +2093,30 @@ export class ModulesHost {
           return Promise.reject(err instanceof Error ? err : new Error(String(err)))
         }
       },
+      // The secret store rejects after revocation for the same reason the
+      // record store does, only more so: a module told its credential was
+      // saved stops asking the user for it, and a `secretSet` that quietly did
+      // nothing would lose a password the user believes they have entered.
+      secretGet: (key) => {
+        if (live.revoked) return refuse()
+        return moduleSecrets.get(id, key)
+      },
+      secretSet: (key, value) => {
+        if (live.revoked) return refuse()
+        return moduleSecrets.set(id, key, value)
+      },
+      secretDelete: (key) => {
+        if (live.revoked) return refuse()
+        return moduleSecrets.delete(id, key)
+      },
+      secretList: () => {
+        if (live.revoked) return refuse()
+        return moduleSecrets.list(id)
+      },
+      // Silent after revocation rather than throwing: a module that has
+      // stopped has no business interrupting anybody, and a throw here would
+      // escape a detached promise for the sake of a toast.
+      notify: (notice) => (live.revoked ? 'invalid' : this.notices.raise(id, notice)),
       // Reading the grant after the module stopped harms nothing, so this one
       // keeps answering: the figures are what the app agreed to, not a live
       // measurement of anything the module could still be spending.

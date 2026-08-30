@@ -6,6 +6,7 @@
 // a usage bar in this app almost always wants.
 import * as React from 'react'
 import { cva, type VariantProps } from 'class-variance-authority'
+import { ATTENTION_ARIA, ATTENTION_CLASS, ATTENTION_LABEL } from '@/lib/attention'
 import { cn } from '@/lib/utils'
 import type { ChartColor } from './chart-colors'
 import { getColorClassName } from './chart-colors'
@@ -34,6 +35,12 @@ export interface ProgressBarProps
   color?: ChartColor
   showAnimation?: boolean
   label?: string
+  /**
+   * Mark this bar as wanting the reader's eye. Independent of `threshold` and
+   * of `color`: it rings and pulses the track, and never repaints the fill -
+   * a bar can be at 40% and still be the one thing on the page that is wrong.
+   */
+  attention?: boolean
 }
 
 export function ProgressBar({
@@ -44,6 +51,7 @@ export function ProgressBar({
   color,
   variant,
   showAnimation = true,
+  attention = false,
   className,
   ...props
 }: ProgressBarProps): React.JSX.Element {
@@ -66,7 +74,19 @@ export function ProgressBar({
       aria-valuemax={max}
       {...props}
     >
-      <div className="relative flex h-1.5 w-full items-center overflow-hidden rounded-full bg-muted">
+      {/* The treatment sits on the track, not on the fill: the fill owns a
+          300ms width transition and its own threshold colour, and pulsing the
+          track carries both along without touching either. */}
+      {/* The ring and the pulse are both light, which is the one channel a
+          screen reader cannot use. This is the same thing in words. */}
+      {attention && <span className="sr-only">{ATTENTION_LABEL}</span>}
+      <div
+        className={cn(
+          'relative flex h-1.5 w-full items-center overflow-hidden rounded-full bg-muted',
+          attention && ATTENTION_CLASS
+        )}
+        {...(attention ? ATTENTION_ARIA : {})}
+      >
         <div
           className={cn(
             color ? cn('h-full rounded-full', getColorClassName(color, 'bg')) : progressBarVariants({ variant: resolved }),

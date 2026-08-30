@@ -65,7 +65,9 @@ The conversion goes in `normalizeAppSettings()` in `shared/app-settings.ts`:
 
 Bump when the contract in `ModuleContext` or `ModuleMainInstance` changes in a way that breaks an existing module, **or** when the renderer half's shape changes (v2 replaced `entries.renderer` with `ui/*.json`). The app refuses any module whose `apiVersion` is not exactly this number, so a bump means **every module has to be updated and repackaged**: all nine first-party repositories (table below), each of which needs its own release afterwards, plus the worked example in `docs/examples/hello/`, which is the only module left in this repository.
 
-Adding an optional member to `ModuleContext` is not a breaking change and does not need a bump. Nor is adding an optional *manifest* field: `manifestProblems()` checks the fields it knows and ignores the rest, so a manifest carrying something a older app has never heard of still installs there. That is what let the `storage` block reach all nine module repositories without a bump — and it is worth being deliberate about, because a bump would have stopped every installed module until its repository re-released.
+Adding an optional member to `ModuleContext` is not a breaking change and does not need a bump. Nor is adding an optional *manifest* field: `manifestProblems()` checks the fields it knows and ignores the rest, so a manifest carrying something a older app has never heard of still installs there. The same holds for an optional field on an existing *block*: `specProblems()` validates what it knows and never rejects a spec for carrying more, so an older renderer draws the block and ignores the clause. That is what let the `storage` block reach all nine module repositories in 0.5.0, and `storage.secrets` plus the `attention` clause do the same in 0.6.0 — and it is worth being deliberate about, because a bump would have stopped every installed module until its repository re-released.
+
+The cost of not bumping is that an older app fails **quietly** in the spec case: the block renders and simply never asks for attention. `minAppVersion` is what makes that loud again, so a module using either of the 0.6.0 additions declares `0.6.0` — see the versioning rules in [MODULE-RULESET.md](MODULE-RULESET.md#versioning).
 
 ### `registryVersion` (`shared/modules.ts`) — **1**
 
@@ -215,7 +217,7 @@ Startup diagnosis: the last line of `app.log` tells you how far it got. `listeni
 | Path | Kept across an app update |
 |---|---|
 | `data/users/` | yes |
-| `data/secret.key` | yes |
+| `data/secret.key` | yes — and it has to be, or every saved SSH password **and** every credential a module keeps under `data/module-data/<id>/secrets/` becomes undecryptable at once. It is not rotated and has no envelope, so a `data/` restored without it keeps the entries and loses the values; `ctx.secretList()` reports those as unreadable per key so a module can ask for them again rather than authenticating with nothing |
 | `data/user-settings/settings.json` | yes, migrated |
 | `data/user-settings/modules.json` | yes |
 | `data/module-data/` | yes |

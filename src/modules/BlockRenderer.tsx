@@ -133,19 +133,54 @@ function blockKey(block: Block, index: number): string {
   return `${t}-${index}`
 }
 
-/** `blocks`/`else`/`rowDetail` groups nested inside one block - same shape a `section` or `conditional` renders. */
+/** `blocks`/`else`/`rowDetail`/`items` groups nested inside one block - same shape a `section`, `conditional` or `subnav` renders. */
 function nestedBlockGroups(block: Block): Block[][] {
   const b = block as unknown as Record<string, unknown>
   const groups: Block[][] = []
   if (Array.isArray(b.blocks)) groups.push(b.blocks as Block[])
   if (Array.isArray(b.else)) groups.push(b.else as Block[])
   if (Array.isArray(b.rowDetail)) groups.push(b.rowDetail as Block[])
+  // A `subnav` keeps its content under `items[].blocks`, and a group in one
+  // keeps its leaves another level down again. Neither was walked here, so a
+  // page whose charts all live inside its rail - which is every one of them -
+  // looked to `pageHasChart` like a page with no charts at all.
+  if (Array.isArray(b.items)) {
+    for (const item of b.items) {
+      if (typeof item !== 'object' || item === null) continue
+      const entry = item as Record<string, unknown>
+      if (Array.isArray(entry.blocks)) groups.push(entry.blocks as Block[])
+      if (!Array.isArray(entry.items)) continue
+      for (const leaf of entry.items) {
+        if (typeof leaf !== 'object' || leaf === null) continue
+        const inner = leaf as Record<string, unknown>
+        if (Array.isArray(inner.blocks)) groups.push(inner.blocks as Block[])
+      }
+    }
+  }
   return groups
 }
 
-/** Whether a page has anything a window picker would affect - no point showing one otherwise. */
+/**
+ * Whether a page has anything a window picker would actually move.
+ *
+ * A chart that names its own `window` is not one of them - it reads that
+ * number and ignores `ctx.windowSec` entirely - so a page built only from
+ * fixed-window charts would otherwise grow a control that changes nothing on
+ * screen. Every module that pins its windows also ships its own range subnav
+ * beside them, which is the control that does work there.
+ *
+ * The question is asked of the whole page, not of whichever rail entry is
+ * open, so a page with one charted tab shows the picker on all of them. That
+ * is deliberate: the picker is page furniture, it sits above the rail rather
+ * than inside it, and a control that appeared and vanished as the reader moved
+ * between tabs would be worse than one that is sometimes idle.
+ */
 function pageHasChart(blocks: Block[]): boolean {
-  return blocks.some((block) => block.type === 'chart' || nestedBlockGroups(block).some(pageHasChart))
+  return blocks.some(
+    (block) =>
+      (block.type === 'chart' && block.window == null) ||
+      nestedBlockGroups(block).some(pageHasChart)
+  )
 }
 
 export function BlockList({ blocks, ctx }: { blocks: Block[]; ctx: BlockCtx }): React.JSX.Element {

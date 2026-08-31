@@ -23,6 +23,16 @@ export const DEFAULT_BLOCK_WINDOW_SEC = 60
 
 /** Marks a string as "read from the current scope" instead of a literal value or a path into the source. */
 const SCOPE_PREFIX = '$row.'
+/**
+ * The whole scope, rather than a field of it - what a `keyValue` inside a
+ * `rowDetail` binds to when its rows name the row's own keys.
+ *
+ * Spelled without the dot because that is what a spec author writes, and the
+ * dotted form alone meant `"$row"` fell through to `resolvePath` as an
+ * ordinary path into the stream payload, where no such key exists: every value
+ * in the panel rendered as an em-dash and nothing said why.
+ */
+const SCOPE_SELF = '$row'
 const NOOP = (): void => undefined
 const EMPTY_HISTORY: HistoryPoint[] = []
 
@@ -47,7 +57,12 @@ interface BlockDataProps {
 }
 
 function isScopeRef(value: unknown): value is string {
-  return typeof value === 'string' && value.startsWith(SCOPE_PREFIX)
+  return typeof value === 'string' && (value === SCOPE_SELF || value.startsWith(SCOPE_PREFIX))
+}
+
+/** The path inside the scope a `$row`/`$row.x` reference names; empty means the scope itself. */
+function scopePath(value: string): string {
+  return value === SCOPE_SELF ? '' : value.slice(SCOPE_PREFIX.length)
 }
 
 /**
@@ -75,13 +90,13 @@ export function resolvePath(value: unknown, path: string | undefined): unknown {
 
 /** `path` starting with `$row.` reads straight from the scope (the open row/drawer) instead of the source's own value. */
 function applyPath(raw: unknown, path: string | undefined, scope: unknown): unknown {
-  if (isScopeRef(path)) return resolvePath(scope, path.slice(SCOPE_PREFIX.length))
+  if (isScopeRef(path)) return resolvePath(scope, scopePath(path))
   return resolvePath(raw, path)
 }
 
 /** Same `$row.` convention, applied to every element of an args array (`ActionSpec.args`, an `invoke` source's `args`). */
 export function substituteScopeArgs(args: unknown[] | undefined, scope: unknown): unknown[] {
-  return (args ?? []).map((a) => (isScopeRef(a) ? resolvePath(scope, a.slice(SCOPE_PREFIX.length)) : a))
+  return (args ?? []).map((a) => (isScopeRef(a) ? resolvePath(scope, scopePath(a)) : a))
 }
 
 /**

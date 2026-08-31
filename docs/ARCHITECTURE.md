@@ -276,6 +276,8 @@ The renderer never executes module code. `src/modules/BlockRenderer.tsx` walks t
 | `history` | downsampled points from `data/metrics/`, with the module's `liveEvent` stream appended live between refetches |
 | `core` | the app's own `system`, `top`, or `services` snapshot |
 
+Two of the block shapes are the app's rather than the spec's, and a module only names which one it wants. A `subnav` item that carries `items` instead of `blocks` is a **group**: it expands in the rail the way the sidebar expands a module into its pages, one level deep, and selection stays a leaf id throughout - the pane, the `initial` and the fallback all read the flattened leaf list, so a rail whose first entry is a group still opens on something. And `table`/`statusCards` take `detailView: "modal"` to open a clicked row nearly full-screen over a dimmed page instead of in the right-hand drawer, for a detail that is a page in its own right. Neither lets a spec reach the width, the scrim or the timing: the same division that keeps `attention` the app's to draw.
+
 There is deliberately no fifth kind for a secret. `ctx.secretGet` is a main-process call and its answer stays there: a spec cannot bind to one, and nothing pushes one down the socket. A module that wants its own settings page to show whether a credential is set binds to a `snapshots()` field it filled from `ctx.secretList()`, which carries keys and timestamps and never values.
 
 ## Services tracker: measured vs estimated

@@ -6,15 +6,15 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { SelectField } from '@/components/select-field'
 import { ATTENTION_ARIA, ATTENTION_CLASS, ATTENTION_LABEL } from '@/lib/attention'
 import { cn } from '@/lib/utils'
 import { BlockData, resolvePath } from '../binding'
 import { ActionButton } from '../action-runner'
-import { BlockList, type BlockCtx } from '../BlockRenderer'
+import { type BlockCtx } from '../BlockRenderer'
 import { formatBlockValue } from '../format'
+import { RowDetail } from './row-detail'
 
 /**
  * A wall of small cards, one per item in the resolved array: a title row tinted
@@ -465,16 +465,14 @@ function StatusCardsContent({
       )}
 
       {block.rowDetail && (
-        <Sheet open={detailKey != null} onOpenChange={(open) => !open && setDetailKey(null)}>
-          <SheetContent side="right" className="w-full sm:max-w-xl">
-            <SheetHeader>
-              <SheetTitle>Details</SheetTitle>
-            </SheetHeader>
-            <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-              {detailRow && <BlockList blocks={block.rowDetail} ctx={{ ...ctx, scope: detailRow }} />}
-            </div>
-          </SheetContent>
-        </Sheet>
+        <RowDetail
+          open={detailKey != null}
+          view={block.detailView}
+          blocks={block.rowDetail}
+          row={detailRow}
+          ctx={ctx}
+          onClose={() => setDetailKey(null)}
+        />
       )}
     </div>
   )

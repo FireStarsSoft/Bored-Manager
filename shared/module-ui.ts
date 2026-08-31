@@ -123,15 +123,44 @@ export interface SectionBlock {
   blocks: Block[]
 }
 
+/**
+ * One rail entry that carries its own content. A leaf is what a reader
+ * actually opens, and exactly one of them is selected at a time.
+ */
+export interface SubnavLeaf {
+  id: string
+  label: string
+  icon?: string
+  blocks: Block[]
+}
+
+/**
+ * A rail entry that opens to reveal leaves, the way the app's own sidebar
+ * expands a module into its pages.
+ *
+ * A group is a heading, never a destination: it holds no blocks of its own,
+ * and selecting one of its leaves is what changes the pane. Nesting stops
+ * here - a group inside a group is refused, because a rail deep enough to
+ * need two levels of disclosure is a page that wanted splitting instead.
+ */
+export interface SubnavGroup {
+  id: string
+  label: string
+  icon?: string
+  items: SubnavLeaf[]
+}
+
+export type SubnavItem = SubnavLeaf | SubnavGroup
+
 export interface SubnavBlock {
   type: 'subnav'
-  items: Array<{
-    id: string
-    label: string
-    icon?: string
-    blocks: Block[]
-  }>
-  /** Id of the item shown first; defaults to the first item. */
+  items: SubnavItem[]
+  /**
+   * Id of the leaf shown first, at either level; defaults to the first leaf in
+   * document order. It has to name a leaf rather than a group: a group has
+   * nothing of its own to show, so a rail that opened on one would render an
+   * empty pane and look broken.
+   */
   initial?: string
 }
 
@@ -287,6 +316,13 @@ export interface PieBlock {
   attention?: AttentionWhen
 }
 
+/**
+ * Where a row's detail blocks are drawn. A spec picks the shape of the
+ * container, never its styling: the app owns the width, the scrim and the
+ * animation, the same way it owns what `attention` looks like.
+ */
+export type DetailView = 'drawer' | 'modal'
+
 export interface KeyValueRow {
   key: string
   label: string
@@ -374,6 +410,13 @@ export interface TableBlock {
   bulkActions?: ActionSpec[]
   /** Blocks rendered in a drawer when a row is clicked, scoped to that row (`$row.*`). */
   rowDetail?: Block[]
+  /**
+   * How `rowDetail` is presented. The default right-hand drawer suits a short
+   * inspect panel; `modal` is for a detail that is a page in its own right -
+   * several tabs, a form and a table of its own - which a drawer's width turns
+   * into a column of wrapped labels.
+   */
+  detailView?: DetailView
   emptyText?: string
 }
 
@@ -587,6 +630,8 @@ export interface StatusCardsBlock {
   rowActions?: ActionSpec[]
   /** Blocks in a drawer when a card is clicked, scoped to that item (`$row.*`). */
   rowDetail?: Block[]
+  /** Same choice a `table` makes; see `TableBlock.detailView`. */
+  detailView?: DetailView
   emptyText?: string
 }
 
@@ -739,8 +784,24 @@ function nestedBlockArrays(block: Record<string, unknown>): Array<{ path: string
   if (Array.isArray(elseBlocks)) out.push({ path: 'else', blocks: elseBlocks })
   if (Array.isArray(items)) {
     for (const [index, item] of items.entries()) {
-      if (isRecord(item) && Array.isArray(item['blocks'])) {
+      if (!isRecord(item)) continue
+      if (Array.isArray(item['blocks'])) {
         out.push({ path: `items[${index}].blocks`, blocks: item['blocks'] })
+      }
+      // A subnav group holds leaves rather than blocks of its own. Without
+      // this the leaves inside one are never checked at all and never counted
+      // against the depth and size caps - a whole half of a page would pass
+      // validation untouched because its parent had no `blocks` key.
+      const nested = item['items']
+      if (Array.isArray(nested)) {
+        for (const [child, leaf] of nested.entries()) {
+          if (isRecord(leaf) && Array.isArray(leaf['blocks'])) {
+            out.push({
+              path: `items[${index}].items[${child}].blocks`,
+              blocks: leaf['blocks']
+            })
+          }
+        }
       }
     }
   }
@@ -813,6 +874,22 @@ function checkObjectArray(
   }
   if (value.length > MAX_COLLECTION_ITEMS) problems.push(`${where} contains too many items`)
   return true
+}
+
+/** Takes the whole block: the choice is only meaningful next to a `rowDetail`. */
+function checkDetailView(problems: string[], where: string, block: Record<string, unknown>): void {
+  const value = block['detailView']
+  if (value == null) return
+  if (value !== 'drawer' && value !== 'modal') {
+    problems.push(`${where}.detailView must be drawer or modal`)
+  }
+  // Same rule as `bulkActions` needing `selectable`: a container with nothing
+  // to put in it is a spec that reads as configured and does nothing at all.
+  pushIf(
+    problems,
+    !Array.isArray(block['rowDetail']),
+    `${where}.detailView needs rowDetail, or there is nothing for it to open`
+  )
 }
 
 function checkFormat(problems: string[], where: string, format: unknown): void {
@@ -1050,37 +1127,58 @@ function checkBlock(problems: string[], where: string, block: unknown, manifest:
       })
       break
     case 'subnav': {
-      const items = b['items']
+      // Ids are unique across the whole tree rather than per level, because a
+      // rail selects exactly one of them at a time: two leaves sharing a name
+      // in different groups would both light up and both open.
       const ids = new Set<string>()
-      if (!Array.isArray(items) || items.length < 1 || items.length > 32) {
-        problems.push(`${where}.items must be an array of 1 to 32 items`)
+      const leafIds = new Set<string>()
+      const checkItems = (list: unknown, path: string, nested: boolean): void => {
+        if (!Array.isArray(list) || list.length < 1 || list.length > 32) {
+          problems.push(`${path} must be an array of 1 to 32 items`)
+          return
+        }
+        for (const [index, item] of list.entries()) {
+          const at = `${path}[${index}]`
+          if (!isRecord(item)) {
+            problems.push(`${at} is not an object`)
+            continue
+          }
+          const id = item['id']
+          if (typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(id)) {
+            problems.push(`${at}.id is not a valid subnav id`)
+          } else if (ids.has(id)) {
+            problems.push(`${at}.id "${id}" is used twice`)
+          } else {
+            ids.add(id)
+          }
+          checkRequiredString(problems, `${at}.label`, item['label'])
+          if (
+            item['icon'] != null &&
+            (typeof item['icon'] !== 'string' || !MODULE_ICON_NAMES.has(item['icon']))
+          ) {
+            problems.push(`${at}.icon "${String(item['icon'])}" is not a module icon`)
+          }
+          if (item['items'] != null) {
+            if (nested) {
+              problems.push(`${at}.items: a subnav group cannot contain another group`)
+              continue
+            }
+            if (item['blocks'] != null) {
+              problems.push(
+                `${at} declares both blocks and items - a group holds items, a leaf holds blocks`
+              )
+            }
+            checkItems(item['items'], `${at}.items`, true)
+            continue
+          }
+          checkObjectArray(problems, `${at}.blocks`, item['blocks'], { required: true })
+          if (typeof id === 'string' && id) leafIds.add(id)
+        }
       }
-      for (const [index, item] of (Array.isArray(items) ? items : []).entries()) {
-        const at = `${where}.items[${index}]`
-        if (!isRecord(item)) {
-          problems.push(`${at} is not an object`)
-          continue
-        }
-        const id = item['id']
-        if (typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(id)) {
-          problems.push(`${at}.id is not a valid subnav id`)
-        } else if (ids.has(id)) {
-          problems.push(`${at}.id "${id}" is used twice`)
-        } else {
-          ids.add(id)
-        }
-        checkRequiredString(problems, `${at}.label`, item['label'])
-        if (
-          item['icon'] != null &&
-          (typeof item['icon'] !== 'string' || !MODULE_ICON_NAMES.has(item['icon']))
-        ) {
-          problems.push(`${at}.icon "${String(item['icon'])}" is not a module icon`)
-        }
-        checkObjectArray(problems, `${at}.blocks`, item['blocks'], { required: true })
-      }
+      checkItems(b['items'], `${where}.items`, false)
       if (b['initial'] != null) {
-        if (typeof b['initial'] !== 'string' || !ids.has(b['initial'])) {
-          problems.push(`${where}.initial must name a subnav item`)
+        if (typeof b['initial'] !== 'string' || !leafIds.has(b['initial'])) {
+          problems.push(`${where}.initial must name a subnav leaf`)
         }
       }
       break
@@ -1376,6 +1474,7 @@ function checkBlock(problems: string[], where: string, block: unknown, manifest:
         }
       }
       checkObjectArray(problems, `${where}.rowDetail`, b['rowDetail'])
+      checkDetailView(problems, where, b)
       // A selection is a list of rowKey values, and the default rowKey is
       // whatever the first column happens to be - fine for a React key, not
       // for deciding which containers to remove.
@@ -1460,6 +1559,7 @@ function checkBlock(problems: string[], where: string, block: unknown, manifest:
         }
       }
       checkObjectArray(problems, `${where}.rowDetail`, b['rowDetail'])
+      checkDetailView(problems, where, b)
       break
     }
     case 'log': {

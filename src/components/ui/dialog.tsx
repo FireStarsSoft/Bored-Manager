@@ -49,13 +49,21 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  overlayClassName,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
+  /**
+   * Project addition: the scrim behind this dialog. The default is a light
+   * wash, which is right for a dialog the size of a form; a dialog that takes
+   * most of the viewport needs the page behind it to recede properly or the
+   * two read as one layer.
+   */
+  overlayClassName?: string
 }) {
   return (
     <DialogPortal>
-      <DialogOverlay />
+      <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(

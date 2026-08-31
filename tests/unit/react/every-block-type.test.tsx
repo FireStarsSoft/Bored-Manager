@@ -317,7 +317,10 @@ describe('every block type the renderer knows', () => {
           if (Array.isArray(record[key])) walk(record[key] as Block[])
         }
         if (block.type === 'subnav') {
-          for (const item of block.items) walk(item.blocks)
+          for (const item of block.items) {
+            if ('items' in item) for (const leaf of item.items) walk(leaf.blocks)
+            else walk(item.blocks)
+          }
         }
       }
     }

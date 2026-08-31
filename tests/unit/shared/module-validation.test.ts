@@ -209,7 +209,7 @@ describe('module runtime validators', () => {
         'blocks[0].items[1].id "main" is used twice',
         'blocks[0].items[2].id is not a valid subnav id',
         'blocks[0].items[2].label is missing',
-        'blocks[0].initial must name a subnav item',
+        'blocks[0].initial must name a subnav leaf',
         'blocks[0].items[0].blocks[0].lines must be an array of 1 to 32 non-empty strings'
       ])
     )
@@ -233,6 +233,182 @@ describe('module runtime validators', () => {
         manifest
       )
     ).toContain('blocks[0].items must be an array of 1 to 32 items')
+  })
+
+  it('accepts a subnav group of leaves and an initial naming one of them', () => {
+    expect(
+      specProblems(
+        {
+          blocks: [
+            {
+              type: 'subnav',
+              initial: 'pools',
+              items: [
+                {
+                  id: 'dialer',
+                  label: 'PPPoE Dialer',
+                  icon: 'Cable',
+                  items: [
+                    { id: 'pools', label: 'Pools', icon: 'Activity', blocks: [] },
+                    { id: 'daemon', label: 'Daemon settings', blocks: [] }
+                  ]
+                },
+                { id: 'jobs', label: 'Jobs', blocks: [] }
+              ]
+            }
+          ]
+        },
+        manifest
+      )
+    ).toEqual([])
+  })
+
+  it('refuses a group that is also a leaf, a group inside a group, and a reused id', () => {
+    const problems = specProblems(
+      {
+        blocks: [
+          {
+            type: 'subnav',
+            items: [
+              {
+                id: 'one',
+                label: 'Both',
+                blocks: [],
+                items: [
+                  { id: 'leaf', label: 'Leaf', blocks: [] },
+                  {
+                    id: 'deep',
+                    label: 'Deeper',
+                    items: [{ id: 'deeper', label: 'Deeper still', blocks: [] }]
+                  }
+                ]
+              },
+              { id: 'leaf', label: 'Reused across groups', blocks: [] }
+            ]
+          }
+        ]
+      },
+      manifest
+    )
+
+    expect(problems).toEqual(
+      expect.arrayContaining([
+        'blocks[0].items[0] declares both blocks and items - a group holds items, a leaf holds blocks',
+        'blocks[0].items[0].items[1].items: a subnav group cannot contain another group',
+        'blocks[0].items[1].id "leaf" is used twice'
+      ])
+    )
+  })
+
+  it('refuses an initial that names a group rather than one of its leaves', () => {
+    expect(
+      specProblems(
+        {
+          blocks: [
+            {
+              type: 'subnav',
+              initial: 'dialer',
+              items: [
+                {
+                  id: 'dialer',
+                  label: 'PPPoE Dialer',
+                  items: [{ id: 'pools', label: 'Pools', blocks: [] }]
+                }
+              ]
+            }
+          ]
+        },
+        manifest
+      )
+    ).toContain('blocks[0].initial must name a subnav leaf')
+  })
+
+  it('checks the blocks inside a nested subnav leaf', () => {
+    expect(
+      specProblems(
+        {
+          blocks: [
+            {
+              type: 'subnav',
+              items: [
+                {
+                  id: 'group',
+                  label: 'Group',
+                  items: [
+                    { id: 'leaf', label: 'Leaf', blocks: [{ type: 'note', lines: [] }] }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        manifest
+      )
+    ).toContain(
+      'blocks[0].items[0].items[0].blocks[0].lines must be an array of 1 to 32 non-empty strings'
+    )
+  })
+
+  it('accepts either detail view on a table and a card wall, and refuses anything else', () => {
+    const withStream: ModuleManifest = {
+      ...manifest,
+      streams: [{ event: 'snapshot', kind: 'latest' }]
+    }
+    const table = (detailView: unknown): unknown => ({
+      blocks: [
+        {
+          type: 'table',
+          source: { kind: 'stream', event: 'snapshot' },
+          columns: [{ key: 'name', label: 'Name' }],
+          rowDetail: [],
+          detailView
+        }
+      ]
+    })
+    expect(specProblems(table('modal'), withStream)).toEqual([])
+    expect(specProblems(table('drawer'), withStream)).toEqual([])
+    expect(specProblems(table(undefined), withStream)).toEqual([])
+    expect(specProblems(table('sheet'), withStream)).toContain(
+      'blocks[0].detailView must be drawer or modal'
+    )
+
+    // A container with nothing to put in it is a spec that reads as
+    // configured and does nothing.
+    expect(
+      specProblems(
+        {
+          blocks: [
+            {
+              type: 'table',
+              source: { kind: 'stream', event: 'snapshot' },
+              columns: [{ key: 'name', label: 'Name' }],
+              detailView: 'modal'
+            }
+          ]
+        },
+        withStream
+      )
+    ).toContain('blocks[0].detailView needs rowDetail, or there is nothing for it to open')
+
+    expect(
+      specProblems(
+        {
+          blocks: [
+            {
+              type: 'statusCards',
+              source: { kind: 'stream', event: 'snapshot' },
+              rowKey: 'id',
+              titleKey: 'name',
+              statusKey: 'status',
+              items: { key: 'chips' },
+              rowDetail: [],
+              detailView: 'popover'
+            }
+          ]
+        },
+        withStream
+      )
+    ).toContain('blocks[0].detailView must be drawer or modal')
   })
 
   it('restricts file-only field options and validates note bounds', () => {

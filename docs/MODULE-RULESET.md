@@ -362,6 +362,8 @@ A page or widget that fails one of these checks is dropped from `modules:specs`'
 
 A dot-path into the resolved value (`"mem.used"`, `"gpus.0.temp"`). Arrays are indexable. Applied by the binding resolver. Omit it when the source already *is* the value (a chart series, a table array).
 
+A detail opens in a right-hand drawer by default, which is the right size for an inspect panel of a dozen labelled values. `"detailView": "modal"` opens it as a near-fullscreen dialog over a dimmed page instead, for a detail that is a page in its own right — a rail of its own, a member table and several forms — which a drawer's width turns into a column of wrapped headings. A spec picks between those two shapes and nothing else: the width, the scrim and the animation belong to the app, the same way the appearance of `attention` does.
+
 Inside `rowDetail` (and anywhere a table has opened a row), a path or arg starting with `$row.` reads from **that row**, not from the source:
 
 ```json
@@ -493,14 +495,17 @@ Full (hello's details page wraps a keyValue; disk filesystems adds a slow target
 
 An in-page sidebar with one block list per item. All items stay mounted so their local UI state is preserved, but invoke polling is disabled for every hidden item. Below the `md` breakpoint, the sidebar becomes a horizontally scrolling row above the content.
 
+An item is either a **leaf**, which carries `blocks`, or a **group**, which carries `items` of its own and expands in the rail the way the app's sidebar expands a module into its pages. A group is a heading, never a destination: it has no blocks, selecting one of its leaves is what changes the pane, and a group inside a group is refused. Below `md` the group heading is hidden and its leaves join the horizontal strip directly, since a disclosure that opens downwards has nowhere to go in a row.
+
 | Prop | Type | Required |
 |---|---|---|
-| `items` | `{ id, label, icon?, blocks }[]` | yes — 1–32 items |
-| `items[].id` | string | yes — `/^[a-z][a-z0-9-]{0,31}$/`, unique within this subnav |
+| `items` | `({ id, label, icon?, blocks } \| { id, label, icon?, items })[]` | yes — 1–32 items per level |
+| `items[].id` | string | yes — `/^[a-z][a-z0-9-]{0,31}$/`, unique **across the whole tree** (a rail selects one id at a time, so two leaves sharing a name would both light up) |
 | `items[].label` | string | yes |
 | `items[].icon` | string | no — a name from the module icon whitelist |
-| `items[].blocks` | Block[] | yes |
-| `initial` | string | no — item id selected on first render; defaults to the first item |
+| `items[].blocks` | Block[] | on a leaf — a group declaring `blocks` is refused |
+| `items[].items` | leaf[] | on a group — 1–32 leaves, one level only |
+| `initial` | string | no — the **leaf** id selected on first render, at either level; defaults to the first leaf in document order. Naming a group is refused: it has nothing to show. |
 
 Minimal:
 
@@ -522,14 +527,27 @@ Full:
 ```json
 {
   "type": "subnav",
-  "initial": "jobs",
+  "initial": "pools",
   "items": [
     {
-      "id": "automation",
-      "label": "Automation",
-      "icon": "Zap",
-      "blocks": [
-        { "type": "note", "title": "Before you start", "lines": ["Check the target first."] }
+      "id": "dialer",
+      "label": "PPPoE Dialer",
+      "icon": "Cable",
+      "items": [
+        {
+          "id": "pools",
+          "label": "Pools",
+          "icon": "Activity",
+          "blocks": [{ "type": "section", "title": "Pools", "blocks": [] }]
+        },
+        {
+          "id": "pool-create",
+          "label": "Create a pool",
+          "icon": "Sparkles",
+          "blocks": [
+            { "type": "note", "title": "Before you start", "lines": ["Check the target first."] }
+          ]
+        }
       ]
     },
     {
@@ -847,6 +865,7 @@ Sort, filter, optional group/tree, row actions, a detail drawer.
 | `selectable` | boolean | no — adds a tick column and a toolbar. **Requires an explicit `rowKey`**: a selection is a list of those values, and the default rowKey is whatever the first column happens to be. |
 | `bulkActions` | ActionSpec[] | no — buttons over the selection. Needs `selectable: true` or the installer errors, since nothing could reach them. |
 | `rowDetail` | Block[] | no — rendered in a drawer, **scoped to that row** (`$row.`). |
+| `detailView` | `"drawer" \| "modal"` | no — how `rowDetail` opens; defaults to `drawer`. |
 | `emptyText` | string | no |
 
 A bulk action is called `method(selectedRowKeys[], ...args, promptValue?)` — **the array of keys comes first**, before the spec's own `args`. `argsFromRow` is **refused** on a bulk action, because there is no single row to read it from - accepting and dropping it would shift every later argument. The keys arrive in the type the rows carried: a table keyed by a numeric `pid` hands the module numbers, not strings. The header tick selects everything the current filter shows; a selection survives filtering and re-sorting but drops rows that have since gone away, so a bulk action can never name a container that no longer exists.
@@ -931,6 +950,7 @@ One card per item in the resolved array, tinted by that item's own status. For a
 | `columns` | `{ default?, min?, max? }` | no — default 4, 1, 8. The reader picks a count in the toolbar; a widget is clamped to 2. |
 | `rowActions` | ActionSpec[] | no — buttons in the title row |
 | `rowDetail` | Block[] | no — a drawer when the card is clicked, **scoped to that item** (`$row.`) |
+| `detailView` | `"drawer" \| "modal"` | no — same choice a `table` makes; defaults to `drawer`. |
 | `emptyText` | string | no |
 
 `items` describes one array on each item: `key` names it, `labelKey` / `statusKey` / `pinnedKey` name the fields on each entry (default `label` / `status` / `pinned`), `visibleRows` is how many chip rows are shown before the expand control (default 2), `pinnedFilterLabel` adds a switch that hides everything not pinned, and `emptyText` is what a card with no entries says. A plain array of strings works too — every chip is then `unknown`.

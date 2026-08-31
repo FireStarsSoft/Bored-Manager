@@ -2,6 +2,44 @@
 
 All notable changes to Bored Manager. Each module keeps its own changelog, in its own repository, because module versions are independent of the app's - and since 0.4.3 every module is developed outside this one. Settings → Modules → Details shows an installed module's copy without going there.
 
+## 0.7.0
+
+**Two shapes a module could not ask for, and a window picker that stops appearing where it changes nothing.**
+
+- **A `subnav` item can be a group.** An item that carries `items` instead of
+  `blocks` is a heading that expands in the rail, the way the sidebar expands a
+  module into its pages - one level deep, no group inside a group. It was the
+  answer to a page that had grown a second rail nested inside the first, where
+  reaching a tab meant two clicks and the reader could not see what else was
+  there. Selection stays a leaf id throughout: the pane, the fallback and
+  `initial` all read the flattened leaf list, so a rail whose first entry is a
+  group still opens on something, and ids have to be unique across the whole
+  tree because exactly one of them is selected at a time. `initial` naming a
+  group is refused - a group has no pane to show. Below `md` the rail is a
+  horizontal strip, and a disclosure that opens downwards has nowhere to go
+  there, so a group contributes its leaves to the strip directly and its
+  heading is not drawn.
+- **A row's detail can open as a modal.** `table` and `statusCards` take
+  `detailView: "modal"`, which opens the clicked row nearly full screen over a
+  dimmed page instead of in the right-hand drawer. For an inspect panel of a
+  dozen labelled values the drawer is still right and still the default; for a
+  detail that is a page in its own right - a rail of its own, a member table
+  and three forms - `sm:max-w-xl` turned it into a column of wrapped headings.
+  A spec picks between the two shapes and nothing else: the width, the scrim
+  and the timing stay the app's, the same way the appearance of `attention`
+  does.
+- **A bare `$row` binds to the row itself.** Only `$row.` was recognised, so a
+  `keyValue` inside a `rowDetail` that wanted the whole row was read as an
+  ordinary path into the stream payload and rendered every value as a dash,
+  with nothing anywhere saying why.
+- **The window picker follows the charts that answer to it.** A page's charts
+  were found by walking `blocks`, `else` and `rowDetail` and never `items`, so
+  a page whose charts all live inside its rail - which is every one of them -
+  looked like a page with no charts and got no picker. It walks `items` now,
+  and it counts only charts that have not pinned a `window` of their own: a
+  page built entirely from fixed-window charts would otherwise have grown a
+  control that moves nothing on screen.
+
 ## 0.6.1
 
 **0.6.0 was tagged and never published: the protocol contract check failed on the tag, which is exactly what it is there for.**

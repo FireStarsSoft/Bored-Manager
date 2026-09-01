@@ -99,10 +99,10 @@
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT",
       "repo": "FireStarsSoft/Bored-Manager-OpenWRT",
-      "version": "3.3.1",
+      "version": "3.3.2",
       "minAppVersion": "0.7.0",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT/releases/download/v3.3.1/openwrt-3.3.1.zip",
-      "sha256": "aef4d628842b54b5d4219dddc1eb977cf308b2fe379e452bc7f32c3ec74c6788",
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT/releases/download/v3.3.2/openwrt-3.3.2.zip",
+      "sha256": "50f5f71d9ccc8e6ca4faab8fe1cf59cbeb6f0261465a70db88e393b90fea2c00",
       "verifiedAt": "2026-09-01"
     },
     {

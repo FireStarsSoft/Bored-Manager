@@ -95,15 +95,15 @@
     {
       "id": "openwrt",
       "name": "OpenWRT",
-      "description": "Manage an OpenWRT router over SSH without its web UI: live dashboard, the PPPoE Dialer, one-to-one LAN device to WAN binding, hand-placed address-to-port bindings, and a monitor that explains every source-routed address on the router - plus the router-side packages and LuCI app, installed from the module.",
+      "description": "Manage an OpenWRT router without its web UI: live dashboard, the PPPoE Dialer, and WAN Binding - one-to-one LAN device to WAN binding, hand-placed address-to-port bindings and a monitor that explains every source-routed address, all owned by the router’s own binding service. A Capacity tab says what the router has against what its configuration needs. Needs the router-side packages, installed from the module.",
       "author": "Bored Manager",
       "homepage": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT",
       "repo": "FireStarsSoft/Bored-Manager-OpenWRT",
-      "version": "3.3.2",
+      "version": "3.4.0",
       "minAppVersion": "0.7.0",
-      "download": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT/releases/download/v3.3.2/openwrt-3.3.2.zip",
-      "sha256": "50f5f71d9ccc8e6ca4faab8fe1cf59cbeb6f0261465a70db88e393b90fea2c00",
-      "verifiedAt": "2026-09-01"
+      "download": "https://github.com/FireStarsSoft/Bored-Manager-OpenWRT/releases/download/v3.4.0/openwrt-3.4.0.zip",
+      "sha256": "c4452f6d72a5a22a9743c778ce5d36992133d5896f0ea293cdb083640bbd2804",
+      "verifiedAt": "2026-09-03"
     },
     {
       "id": "hello",

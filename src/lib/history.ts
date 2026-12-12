@@ -10,6 +10,10 @@ export const LIVE_WINDOW_SEC = 600
 /**
  * Average samples into at most `maxPoints` buckets. A card sparkline is a
  * few hundred pixels wide, so drawing thousands of points only costs frames.
+ * A bucket's keys are the union over its points, and each key averages only
+ * the points that carry a finite number for it: an unread value is not 0. A
+ * key no point in the bucket has stays absent, so the chart draws a gap there
+ * (same rule as the server's `downsample`).
  */
 export function thin<T extends { t: number }>(points: T[], maxPoints: number): T[] {
   if (points.length <= maxPoints || maxPoints <= 0) return points
@@ -23,17 +27,21 @@ export function thin<T extends { t: number }>(points: T[], maxPoints: number): T
     if (!bucket.length) return
     const last = bucket[bucket.length - 1]
     const avg: Record<string, number> = { t: last.t }
-    for (const key of Object.keys(last)) {
-      if (key === 't') continue
-      const sample = (last as Record<string, unknown>)[key]
-      if (typeof sample !== 'number' || !Number.isFinite(sample)) continue
-      let sum = 0
-      for (const p of bucket) {
-        const value = (p as Record<string, unknown>)[key]
-        sum += typeof value === 'number' && Number.isFinite(value) ? value : 0
+    const totals = new Map<string, { sum: number; count: number }>()
+    for (const p of bucket) {
+      for (const [key, value] of Object.entries(p)) {
+        if (key === 't') continue
+        if (typeof value !== 'number' || !Number.isFinite(value)) continue
+        const total = totals.get(key)
+        if (total) {
+          total.sum += value
+          total.count++
+        } else {
+          totals.set(key, { sum: value, count: 1 })
+        }
       }
-      avg[key] = sum / bucket.length
     }
+    for (const [key, { sum, count }] of totals) avg[key] = sum / count
     out.push(avg as unknown as T)
     bucket = []
   }

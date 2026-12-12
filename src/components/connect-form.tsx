@@ -8,6 +8,7 @@ import type {
 } from '@shared/types'
 import { api } from '@/lib/api'
 import { errorMessage } from '@/lib/utils'
+import { sshFingerprint } from '@/lib/ssh-fingerprint'
 import { useApp, type SessionMachine } from '@/state/store'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -463,7 +464,7 @@ export function ConnectForm({
                 {challenge.host}:{challenge.port}
               </div>
               <div className="mt-1 break-all font-mono text-xs">
-                SHA256:{challenge.fingerprint}
+                {sshFingerprint(challenge.fingerprint)}
               </div>
             </>
           )

@@ -55,7 +55,7 @@ INCLUDE_FILES=(
 )
 # Development leftovers, deliberately left out (listed so the script can tell
 # "known to be excluded" apart from "new file nobody classified yet").
-KNOWN_EXCLUDED=(.git .gitattributes .claude .cursor .github data dist modules-disabled node_modules out Todos.MD tests vitest.config.ts)
+KNOWN_EXCLUDED=(.git .gitattributes .claude CLAUDE.local.md .cursor .github data dist modules-disabled node_modules out Todos.MD tests vitest.config.ts)
 
 # Same list the in-app updater validates a downloaded archive against, so a
 # package built here can never fail that check. modules/ is on it and holds only

@@ -8,9 +8,10 @@
 #   1. wait for the app process to disappear
 #   2. rename the whole app folder to <name>.update-backup-<timestamp>
 #   3. copy the verified new version into the original path
-#   4. restore data/connections.json, data/user-settings/, data/module-data/,
-#      data/known-hosts.json and data/sessions/ from the backup (the app
-#      migrates a settings file written by an older version)
+#   4. restore data/connections.json, data/user-settings/, data/users/,
+#      data/secret.key, data/module-data/, data/known-hosts.json,
+#      data/auth-lock.json, data/auth-lock.json.bak and data/sessions/ from
+#      the backup (the app migrates a settings file written by an older version)
 #   5. restore the modules the user installed themselves - the ones in the
 #      backup that the new version does not ship
 #   6. install.sh --repair  (npm install + build + chmod run.sh)
@@ -281,6 +282,16 @@ fi
 if [ -f "$BACKUP_DIR/data/known-hosts.json" ]; then
     cp -f "$BACKUP_DIR/data/known-hosts.json" "$APP_DIR/data/known-hosts.json" || \
         log "WARNING: could not carry the SSH known hosts over."
+fi
+# The login lockout counters (server/auth.ts). Without this an update would
+# lift every lockout, which only ./bored-manager unlock is meant to do.
+if [ -f "$BACKUP_DIR/data/auth-lock.json" ]; then
+    cp -f "$BACKUP_DIR/data/auth-lock.json" "$APP_DIR/data/auth-lock.json" || \
+        log "WARNING: could not carry the login lockout state over."
+fi
+if [ -f "$BACKUP_DIR/data/auth-lock.json.bak" ]; then
+    cp -f "$BACKUP_DIR/data/auth-lock.json.bak" "$APP_DIR/data/auth-lock.json.bak" || \
+        log "WARNING: could not carry the login lockout recovery copy over."
 fi
 # data/secret.key was carried over above, so a session file signed against it
 # is still valid - without this every browser was signed out by an update.

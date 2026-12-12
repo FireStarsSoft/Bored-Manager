@@ -1,43 +1,35 @@
 # A module in its own repository
 
-[MODULE-RULESET.md](MODULE-RULESET.md) is how to write a module. This is how to
-ship one from a repository that is not the app's — which is how all nine
-first-party modules are developed since 0.4.3, and the layout to copy if you
-want release tags, CI and a catalog entry of your own.
-
-Everything here is a property of the *repository*. Nothing in it changes what a
-module is or what it may do: the manifest, the blocks, the lifecycle and every
-installer check are the same whether the folder came from `modules/` in a
-release or from a zip on GitHub.
+[MODULE-RULESET.md](MODULE-RULESET.md) covers module authoring. This guide covers
+separate repositories, used by all nine first-party modules since 0.4.3, with
+release tags, CI and catalog entries. Repository layout does not change the
+manifest, blocks, lifecycle or installer checks: the same rules apply to
+`modules/` folders in a release and GitHub zips.
 
 ---
 
 ## 1. When you need one, and when you do not
 
-A module is a folder. Two of them are already enough:
+A module can be shared without a separate repository:
 
 | You want | Do this |
 |---|---|
-| Something for your own install | drop the folder in `modules/` and press **Reload**. No repository, no packaging, no release |
+| Something for your own install | drop the folder in `modules/` and restart the server (**Reload** only rebuilds a module the app already lists). No repository, no packaging, no release |
 | To send it to one other person | `npm run modules:pack -- <id>` and hand over the zip |
 | Versions, a changelog people read, CI, and updates that arrive in the app | a repository of its own |
 
-The last row is the only one that needs this document. It buys four things
-nothing else does: a tag that means a specific set of bytes, a CI job that
-refuses a release the checks would have failed, an in-app **Update** button
-that notices a new release, and a `sha256` in the catalog that a rebuild can be
-held against.
-
-It costs one thing: **the app can only install from a repository that has a
-published release.** Section 9 explains why, and it is the mistake worth
-knowing about before you start rather than after.
+Only the last row needs this guide: tags pin bytes, CI refuses failed releases,
+the in-app **Update** button discovers releases, and catalog `sha256` values
+can be checked against rebuilds. **The repository layout below requires a
+published release**; section 9 explains the archive-layout constraint.
 
 ---
 
 ## 2. Starting: copy one of the nine
 
-Do not build the scaffolding from scratch. Copy a first-party repository, then
-rename. They are all the same shape:
+Use the [Hello example](examples/hello/) for a small module, or copy a
+first-party repository when you need its SDK, CI and packaging setup. Check its
+current scripts rather than assuming every repository has the same commands:
 
 - [Bored-Manager-Processes](https://github.com/FireStarsSoft/Bored-Manager-Processes) — the smallest of them: two pages, three methods, no streams
 - [Bored-Manager-BMC](https://github.com/FireStarsSoft/Bored-Manager-BMC) — small, one page, config a user edits
@@ -46,10 +38,10 @@ rename. They are all the same shape:
 - [Bored-Manager-GPU](https://github.com/FireStarsSoft/Bored-Manager-GPU) — charts, streams, a flat `main/`
 - [Bored-Manager-Network](https://github.com/FireStarsSoft/Bored-Manager-Network) — a check/apply pair that writes the target's kernel settings
 - [Bored-Manager-Container](https://github.com/FireStarsSoft/Bored-Manager-Container) — two engines, bulk actions
-- [Bored-Manager-Services](https://github.com/FireStarsSoft/Bored-Manager-Services) — an id that differs from the product name (`service-fleet`)
+- [Bored-Manager-Services](https://github.com/FireStarsSoft/Bored-Manager-Services) — id `service-fleet`; intentionally unlisted, installed by repository name or release zip
 - [Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT) — `main/` split into folders, with the size check that keeps it split
 
-Eight places name the module. Change all eight, then `npm run check`:
+These are the usual places to rename, then run the copied repository's checks:
 
 | # | Where | What |
 |---|---|---|
@@ -62,9 +54,9 @@ Eight places name the module. Change all eight, then `npm run check`:
 | 7 | `scripts/check-specs.mjs`, `scripts/compile-module.mjs` | the module folder they walk |
 | 8 | `README.md` | the repository name, the install table, the layout block |
 
-`npm run check` catches 2, 5 and 7 immediately. It will not catch 4 or 6 — those
-only fail at release time, which is the worst moment to find out, so read them
-twice.
+Search the copied repository for its old id and repository name. Validate the
+pack command and workflow separately; typechecking alone does not exercise
+them.
 
 ---
 
@@ -145,11 +137,9 @@ older SDK still installs and still runs — `minAppVersion` is what actually
 gates that. Re-pin when you want something the newer app added, and after the
 app cuts a release your module's next one should be built against.
 
-> The pin necessarily lags. Right after an app release, every module repository
-> is pinned to the release before it and `sdk-drift` reports differences. That
-> is the expected state, not a broken one — re-pinning is a separate commit
-> that touches no file inside `<id>/`, so the zip already published stays valid
-> and its hash does not move.
+The pin may lag an app release. Re-pinning SDK/tooling outside `<id>/` does not
+change the module archive's source. It still needs compatibility checks before
+the next release; a hash pin alone does not establish runtime compatibility.
 
 ---
 
@@ -163,14 +153,12 @@ The app hashes `modules/<id>/` **byte for byte** (`moduleFolderHash` in
 `server/services/modules-host.ts`) and stores that hash when it installs. On
 every start, and on every **Verify**, it hashes the folder again and compares.
 
-A repository without that line hands a Windows contributor CRLF in their
-working copy. Everything looks fine: the tests pass, the module runs, the zip
-builds. Then the archive they packed hashes differently from the one CI packs,
-the catalog entry stops matching, and an install made from their zip reads as
-`files modified` — which the host does not merely warn about. **An integrity
-that is not `ok` refuses to activate the module**, so the page and the cards
-never appear and the reason is three layers away from the line ending that
-caused it.
+A checkout with different line endings produces different bytes and archive
+hashes from CI. It therefore cannot match the reviewed catalog hash. Changing
+line endings **after installation** makes the folder stop matching its recorded
+hash; activation refuses that modified folder unless `BM_DEV=1` is set. Packing and installing an
+unchanged CRLF folder does not by itself make its install-time integrity record
+incorrect.
 
 The same applies to `shared/` and `vendor/`: `sdk.lock.json` records their
 hashes, so a CRLF checkout fails `sdk:check` too. `sync-sdk.mjs` writes LF
@@ -180,8 +168,8 @@ explicitly for this reason even when copying from a local checkout.
 
 ## 6. `npm run check`
 
-One command, and the same one CI runs, so a pull request that passes locally
-passes there:
+Repositories using the first-party template run these checks locally and in CI.
+Use their `package.json` and workflow as the command reference:
 
 ```bash
 npm run check   # sdk:check → typecheck → test → specs → compile
@@ -199,13 +187,14 @@ npm run check   # sdk:check → typecheck → test → specs → compile
 is what people install and packaging applies rules of its own. A release should
 not be able to fail for something a push could have found first.
 
-**When `main/` becomes a directory tree**, add a `size` step. OpenWRT's
-`scripts/check-size.mjs` is the one to copy: it warns over 400 lines, fails over
-600, and requires every cross-folder import to go through that folder's barrel
-(`main/binding/index.ts`, not `main/binding/planner.ts`). The second rule is the
-one that earns its keep — it is what lets a folder be rearranged without
-touching a single call site, and the app's own scope guard will not check it,
-because as far as the compiler is concerned the module stayed inside itself.
+For a large `main/` tree, add repository-specific size and import-boundary
+checks where they help maintainability. The app's compiler enforces the module
+boundary; it does not enforce internal architecture or file-length limits.
+
+When changing the app's SDK, use its `npm run modules:consumers -- --module
+<fixed-module-folder> --out <new-output-directory>` checker as well. Repeat
+`--module` for multiple consumers. This validates real source and UI specs
+against the current host types/compiler; it does not replace runtime tests.
 
 ---
 
@@ -272,7 +261,7 @@ curl -sL <download-url> | sha256sum   # must equal what pack printed
 
 ## 9. A release is not optional
 
-**A repository with no published release cannot be installed from at all.**
+**A repository using the multi-directory layout above needs a module release.**
 
 Given `owner/repo`, the installer asks for the latest release and falls back to
 the default branch's source zip if there is none. That fallback works only when
@@ -390,5 +379,6 @@ source to bind to a catalog entry.
 |---|---|
 | [MODULE-RULESET.md](MODULE-RULESET.md) | writing the module: manifest, `main/index.ts`, every block, every installer check |
 | [MODULES.md](MODULES.md) | how the app manages modules: lifecycle, catalog, integrity, what an app update does to them |
-| [MAINTENANCE.md](MAINTENANCE.md) | reviewing a community module, and releasing the app itself |
+| [MAINTENANCE.md](MAINTENANCE.md) | reviewing a community module and maintaining schema/file contracts |
+| [RELEASE.md](RELEASE.md) | the ordered app/module/package release procedure |
 | [examples/hello/](examples/hello/) | a complete working module to copy before any of this matters |

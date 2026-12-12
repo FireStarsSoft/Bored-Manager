@@ -9,7 +9,7 @@ import {
 } from '@tanstack/react-table'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Columns3, Search } from 'lucide-react'
-import type { TableBlock, TableColumn } from '@shared/module-ui'
+import type { DataPage, PageQuery, TableBlock, TableColumn } from '@shared/module-ui'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import {
@@ -32,7 +32,8 @@ import {
 } from '@/components/ui/table'
 import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
-import { BlockData } from '../binding'
+import { BlockData, substituteScopeArgs } from '../binding'
+import { PAGE_SIZES, pageSummary, usePageQuery, usePagedSource, type InvokeSource } from '../paged-source'
 import { ActionButton } from '../action-runner'
 import { formatBlockValue } from '../format'
 import { type BlockCtx } from '../BlockRenderer'
@@ -62,6 +63,9 @@ const VIRTUALIZE_ABOVE = 200
 const ROW_HEIGHT = 26
 
 export function TableBlockView({ block, ctx }: { block: TableBlock; ctx: BlockCtx }): React.JSX.Element {
+  if (block.source.kind === 'invoke' && block.source.paged) return <PagedTable
+    key={JSON.stringify([ctx.moduleId, ctx.machineId, block.source.method, substituteScopeArgs(block.source.args, ctx.scope)])}
+    block={block} ctx={ctx} source={block.source} />
   return (
     <BlockData moduleId={ctx.moduleId} source={block.source} opts={ctx}>
       {({ value, refetch, error }) => (
@@ -71,24 +75,54 @@ export function TableBlockView({ block, ctx }: { block: TableBlock; ctx: BlockCt
   )
 }
 
+interface ServerPage {
+  query: PageQuery
+  setQuery: React.Dispatch<React.SetStateAction<PageQuery>>
+  filter: string
+  setFilter: React.Dispatch<React.SetStateAction<string>>
+  page?: DataPage
+  loading: boolean
+  scope: string
+}
+
+function PagedTable({ block, ctx, source }: { block: TableBlock; ctx: BlockCtx; source: InvokeSource }): React.JSX.Element {
+  const initialSort = block.sortDefault ? (block.sortDefault.dir === 'desc' ? '-' : '') + block.sortDefault.key : ''
+  const controls = usePageQuery(initialSort)
+  const data = usePagedSource<Row>(ctx.moduleId, source, controls.query, ctx.visible, ctx.scope)
+  React.useEffect(() => {
+    const matching = data.page?.matching
+    if (data.page?.read && !data.page.auditing && matching != null && controls.query.offset > 0 && matching <= controls.query.offset) {
+      controls.setQuery(q => ({ ...q, offset: Math.max(0, Math.floor((matching - 1) / q.limit) * q.limit) }))
+    }
+  }, [data.page, controls.query.offset, controls.setQuery])
+  return <TableBlockContent block={block} ctx={ctx} value={data.page?.read ? data.page.rows : undefined}
+    refetch={data.refetch} error={data.error} server={{ ...controls, page: data.page, loading: data.loading,
+      scope: data.identity + controls.filter }} />
+}
+
 function TableBlockContent({
   block,
   ctx,
   value,
   refetch,
-  error
+  error,
+  server
 }: {
   block: TableBlock
   ctx: BlockCtx
   value: unknown
   refetch: () => void
   error?: string
+  server?: ServerPage
 }): React.JSX.Element {
   const rows = React.useMemo<Row[]>(() => (Array.isArray(value) ? (value as Row[]) : []), [value])
   const idKey = block.rowKey ?? block.columns[0]?.key ?? 'id'
 
-  const [filterText, setFilterText] = React.useState('')
-  const [sortState, setSortState] = React.useState<SortState>(toSortState(block.sortDefault))
+  const [localFilter, setLocalFilter] = React.useState('')
+  const [localSort, setLocalSort] = React.useState<SortState>(toSortState(block.sortDefault))
+  const filterText = server ? server.filter : localFilter
+  const setFilterText = server ? server.setFilter : setLocalFilter
+  const sortState: SortState = server ? (server.query.sort ? { key: server.query.sort.replace(/^-/, ''), dir: server.query.sort.startsWith('-') ? 'desc' : 'asc' } : null) : localSort
   const [groupModeId, setGroupModeId] = React.useState('')
   const [collapsed, setCollapsed] = React.useState<Set<string>>(new Set())
   const [columnVisibility, setColumnVisibility] = React.useState<ColumnVisibilityState>({})
@@ -105,24 +139,24 @@ function TableBlockContent({
     setDetailKey(null)
     lastDetailRowRef.current = null
     setSelection(new Set())
-  }, [ctx.machineId])
+  }, [ctx.machineId, server?.scope])
 
   React.useEffect(() => setCollapsed(new Set()), [groupModeId])
 
   const filtered = React.useMemo(
-    () => filterRows(rows, filterText, block.filterKeys ?? defaultTextColumns(block.columns)),
-    [rows, filterText, block.filterKeys, block.columns]
+    () => server ? rows : filterRows(rows, filterText, block.filterKeys ?? defaultTextColumns(block.columns)),
+    [rows, filterText, block.filterKeys, block.columns, server]
   )
 
-  const groupMode = block.groupModes?.find((m) => m.id === groupModeId)
+  const groupMode = server ? undefined : block.groupModes?.find((m) => m.id === groupModeId)
   const aggregateKeys = React.useMemo(
     () => block.columns.filter((c) => c.aggregate).map((c) => c.key),
     [block.columns]
   )
 
   const displayRows = React.useMemo(
-    () => buildDisplayRows(filtered, idKey, sortState, groupMode, aggregateKeys, collapsed),
-    [filtered, groupMode, idKey, sortState, aggregateKeys, collapsed]
+    () => buildDisplayRows(filtered, idKey, server ? null : sortState, groupMode, aggregateKeys, collapsed),
+    [filtered, groupMode, idKey, sortState, aggregateKeys, collapsed, server]
   )
 
   // A tick survives filtering and re-sorting but not the row going away, so the
@@ -186,9 +220,9 @@ function TableBlockContent({
 
   const toggleSort = (col: TableColumn): void => {
     if (col.sortable === false) return
-    setSortState((prev) =>
-      prev?.key === col.key ? { key: col.key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key: col.key, dir: 'asc' }
-    )
+    const next: NonNullable<SortState> = sortState?.key === col.key ? { key: col.key, dir: sortState.dir === 'asc' ? 'desc' : 'asc' } : { key: col.key, dir: 'asc' }
+    if (server) server.setQuery(q => ({ ...q, offset: 0, sort: (next.dir === 'desc' ? '-' : '') + next.key }))
+    else setLocalSort(next)
   }
 
   const toggleCollapse = (key: string): void => {
@@ -326,7 +360,7 @@ function TableBlockContent({
             onChange={(e) => setFilterText(e.target.value)}
           />
         </div>
-        {!!block.groupModes?.length && (
+        {!server && !!block.groupModes?.length && (
           <SelectField
             value={groupModeId}
             onChange={setGroupModeId}
@@ -359,8 +393,23 @@ function TableBlockContent({
               ))}
           </DropdownMenuContent>
         </DropdownMenu>
-        <div className="text-xs text-muted-foreground">{filtered.length} rows</div>
+        <div className="text-xs text-muted-foreground">{server ? pageSummary(server.page) : `${filtered.length} rows`}</div>
+        {server && <div className="flex items-center gap-2">
+          <select aria-label="Rows per page" value={server.query.limit} className="rounded border bg-background p-1 text-xs"
+            onChange={e => server.setQuery(q => ({ ...q, offset: 0, limit: Number(e.target.value) }))}>
+            {PAGE_SIZES.map(size => <option key={size} value={size}>{size}</option>)}
+          </select>
+          <Button size="sm" variant="outline" disabled={server.query.offset === 0 || server.loading}
+            onClick={() => server.setQuery(q => ({ ...q, offset: Math.max(0, q.offset - q.limit) }))}>Previous page</Button>
+          <span className="text-xs">Page {Math.floor(server.query.offset / server.query.limit) + 1}</span>
+          <Button size="sm" variant="outline" disabled={server.loading || !server.page?.read || !server.page.capped}
+            onClick={() => server.setQuery(q => ({ ...q, offset: q.offset + q.limit }))}>Next page</Button>
+        </div>}
       </div>
+
+      {server && <div role="status" aria-live="polite" className={cn('mb-2 text-xs', error && 'text-destructive')}>
+        {error ? (rows.length ? `Data is stale. ${error}` : error) : server.loading ? 'Loading…' : !server.page?.read ? 'Not read yet' : null}
+      </div>}
 
       {block.selectable && selectedKeys.length > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-border bg-accent/60 px-2 py-1.5">
@@ -523,7 +572,7 @@ function TableBlockContent({
                       error ? 'text-destructive' : 'text-muted-foreground'
                     )}
                   >
-                    {error ?? block.emptyText ?? 'Nothing to show'}
+                    {error ?? (server?.loading ? 'Loading…' : server && !server.page?.read ? 'Not read yet' : server?.page?.auditing ? 'Auditing…' : block.emptyText ?? 'Nothing to show')}
                   </TableCell>
                 </TableRow>
               )}

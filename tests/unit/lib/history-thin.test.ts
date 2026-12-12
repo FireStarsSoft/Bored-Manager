@@ -67,17 +67,60 @@ describe('thin', () => {
     expect(out[1]).toEqual({ t: 1000, cpu: 1, mem: 1 })
   })
 
-  it('treats a numeric key missing on earlier points as zero', () => {
+  it('averages a key only over the points that read it, not as zero', () => {
     const points = [
       { t: 0, cpu: 10 },
       { t: 10, cpu: 10, extra: 20 },
       { t: 1000, cpu: 1 }
     ]
     const out = thin(points, 2)
-    expect(out[0]).toEqual({ t: 10, cpu: 10, extra: 10 })
+    expect(out[0]).toEqual({ t: 10, cpu: 10, extra: 20 })
   })
 
-  it('drops keys that are not finite numbers on the last point of the bucket', () => {
+  // Unread data is not zero: a [read, unread] bucket must not halve the
+  // reading, an [unread, read] one must not lose it, and a bucket nobody read
+  // must leave the key out so the chart draws a gap.
+  it('keeps a reading followed by an unread point at its full value', () => {
+    const points: Array<{ t: number; watts?: number }> = [
+      { t: 0, watts: 300 },
+      { t: 10 },
+      { t: 1000, watts: 100 }
+    ]
+    expect(thin(points, 2)[0]).toEqual({ t: 10, watts: 300 })
+  })
+
+  it('keeps a reading that follows an unread point', () => {
+    const points: Array<{ t: number; watts?: number }> = [
+      { t: 0 },
+      { t: 10, watts: 300 },
+      { t: 1000, watts: 100 }
+    ]
+    expect(thin(points, 2)[0]).toEqual({ t: 10, watts: 300 })
+  })
+
+  it('takes keys from every point of the bucket, not only the last', () => {
+    const points: Array<{ t: number; cpu: number; watts?: number }> = [
+      { t: 0, cpu: 1, watts: 200 },
+      { t: 5, cpu: 2, watts: 400 },
+      { t: 10, cpu: 3 },
+      { t: 1000, cpu: 4 }
+    ]
+    expect(thin(points, 2)[0]).toEqual({ t: 10, cpu: 2, watts: 300 })
+  })
+
+  it('leaves a key out of a bucket where no point read it', () => {
+    const points: Array<{ t: number; cpu: number; watts?: number | null }> = [
+      { t: 0, cpu: 1 },
+      { t: 10, cpu: 3, watts: null },
+      { t: 1000, cpu: 5, watts: 100 }
+    ]
+    const out = thin(points, 2)
+    expect(out[0]).toEqual({ t: 10, cpu: 2 })
+    expect(out[0]).not.toHaveProperty('watts')
+    expect(out[1]).toEqual({ t: 1000, cpu: 5, watts: 100 })
+  })
+
+  it('drops keys that no point in the bucket holds as a finite number', () => {
     const points = [
       { t: 0, cpu: 10, label: 'a', gap: Number.NaN },
       { t: 10, cpu: 20, label: 'b', gap: Number.NaN },

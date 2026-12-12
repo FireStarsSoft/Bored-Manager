@@ -1,5 +1,8 @@
 # Documentation
 
+These guides describe the current source tree. Check [CHANGELOGS.MD](CHANGELOGS.MD)
+for release status; an unreleased SDK addition is not a published release.
+
 | File | Read it when you want to |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | understand how the app is put together: the Express/ws server, the RPC, multi-client, polling, modules, history |
@@ -10,7 +13,7 @@
 | [DEPLOYMENT.md](DEPLOYMENT.md) | package a release, install it, or understand the update transaction |
 | [RELEASE.md](RELEASE.md) | **cut a release** — the prerequisites, then every step in order for the app, a module, an agent or package series, and the catalog |
 | [MAINTENANCE.md](MAINTENANCE.md) | keep it healthy between releases: schema versions, the required-file lists, reviewing a community module, reading the logs |
-| [CHANGELOGS.MD](CHANGELOGS.MD) | see what changed per app version |
+| [CHANGELOGS.MD](CHANGELOGS.MD) | current source changes and the link to published release history |
 | [examples/hello/](examples/hello/) | copy a complete, working v2 module as a starting point |
 
 The user-facing overview — features, requirements, installation, troubleshooting — is in [../README.MD](../README.MD).

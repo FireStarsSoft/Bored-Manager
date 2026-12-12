@@ -565,6 +565,9 @@ stage_source_if_inside() {
   esac
 }
 
+# What --refresh keeps from data/. auth-lock.json (and its .bak recovery copy)
+# holds the login lockouts (server/auth.ts); only ./bored-manager unlock may
+# lift them, so a reinstall keeps them too.
 KEEP_ITEMS=(
   data/user-settings
   data/users
@@ -572,6 +575,8 @@ KEEP_ITEMS=(
   data/known-hosts.json
   data/connections.json
   data/module-data
+  data/auth-lock.json
+  data/auth-lock.json.bak
 )
 
 preserve_user_data() {

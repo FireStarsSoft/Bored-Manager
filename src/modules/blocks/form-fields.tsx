@@ -12,9 +12,11 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { SelectField } from '@/components/select-field'
+import { SearchSelect } from '@/components/search-select'
 import { Button } from '@/components/ui/button'
 import { cn, formatBytes } from '@/lib/utils'
 import { BlockData, resolvePath } from '../binding'
+import { pageSummary, usePageQuery, usePagedSource, type InvokeSource } from '../paged-source'
 
 /** What a field holds while it is being edited: a tick is a boolean, everything else is text. */
 export type FieldState = Record<string, string | boolean>
@@ -189,6 +191,7 @@ export function FormFields({
 function RemoteOptionsField(
   props: FieldProps & { optionsFrom: NonNullable<FormField['optionsFrom']> }
 ): React.JSX.Element {
+  if (props.optionsFrom.kind === 'invoke' && props.optionsFrom.paged) return <PagedOptionsField {...props} source={props.optionsFrom} />
   return (
     <BlockData
       moduleId={props.moduleId}
@@ -198,6 +201,27 @@ function RemoteOptionsField(
       {({ value }) => <FieldRow {...props} options={toOptions(value)} />}
     </BlockData>
   )
+}
+
+function PagedOptionsField(props: FieldProps & { source: InvokeSource }): React.JSX.Element {
+  const [open, setOpen] = React.useState(false)
+  const { query, setQuery, filter, setFilter } = usePageQuery()
+  const data = usePagedSource<FormFieldOption>(props.moduleId, props.source, query, props.visible && open, props.scope)
+  const id = `${props.idPrefix}-${props.field.key}`
+  return <div className="flex flex-col gap-1">
+    <Label htmlFor={id} className="text-xs text-muted-foreground">{props.field.label}</Label>
+    <SearchSelect id={id} aria-label={props.field.label} className="w-full" value={String(props.value)}
+      onChange={props.onChange} options={data.page?.read ? toOptions(data.page.rows) : []} disabled={props.disabled}
+      search={filter} onSearchChange={setFilter} onOpenChange={setOpen} loading={data.loading}
+      footer={<div className="flex flex-wrap items-center gap-2 border-t p-2 text-xs">
+        <span role="status">{data.error ? `Could not read options: ${data.error}` : pageSummary(data.page)}</span>
+        <Button type="button" variant="ghost" size="sm" disabled={!query.offset || data.loading}
+          onClick={() => setQuery(q => ({ ...q, offset: Math.max(0, q.offset - q.limit) }))}>Previous options</Button>
+        <Button type="button" variant="ghost" size="sm" disabled={!data.page?.read || !data.page.capped || data.loading}
+          onClick={() => setQuery(q => ({ ...q, offset: q.offset + q.limit }))}>Next options</Button>
+      </div>} />
+    {props.field.help && <p className="text-xs text-muted-foreground">{props.field.help}</p>}
+  </div>
 }
 
 function toOptions(raw: unknown): FormFieldOption[] {

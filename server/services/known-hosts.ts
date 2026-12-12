@@ -8,7 +8,8 @@ import { readPrivateJson, writeAtomicPrivateJson } from './private-file'
 /**
  * SSH host keys the user has already accepted, keyed by `host:port`.
  * Fingerprints are SHA-256 hex of the raw host key, matching ssh2's
- * `hostHash: 'sha256'` verifier.
+ * `hostHash: 'sha256'` verifier. Text shown to people uses the OpenSSH form
+ * (`SHA256:` + unpadded base64), the same as `src/lib/ssh-fingerprint.ts`.
  */
 
 interface KnownHostsFile {
@@ -24,15 +25,22 @@ const CHALLENGE_TTL_MS = 60_000
 const MAX_PENDING_CHALLENGES = 256
 const pendingChallenges = new Map<string, PendingChallenge>()
 
+/** OpenSSH display form of a stored SHA-256 hex fingerprint. */
+function displayFingerprint(hex: string): string {
+  if (!/^[0-9a-f]{64}$/i.test(hex)) return 'invalid fingerprint'
+  return `SHA256:${Buffer.from(hex, 'hex').toString('base64').replace(/=+$/, '')}`
+}
+
 export class HostKeyError extends Error {
   readonly hostKey: HostKeyChallenge
 
   constructor(challenge: HostKeyChallenge) {
     const where = `${challenge.host}:${challenge.port}`
+    const shown = displayFingerprint(challenge.fingerprint)
     super(
       challenge.kind === 'changed'
-        ? `SSH host key for ${where} has changed (${challenge.fingerprint})`
-        : `Unknown SSH host key for ${where} (${challenge.fingerprint})`
+        ? `SSH host key for ${where} has changed (${shown})`
+        : `Unknown SSH host key for ${where} (${shown})`
     )
     this.name = 'HostKeyError'
     this.hostKey = challenge

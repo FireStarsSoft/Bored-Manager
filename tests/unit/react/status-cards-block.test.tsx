@@ -61,6 +61,16 @@ beforeEach(() => {
 
 afterEach(() => cleanup())
 
+it('shows a missing-dashboard warning while keeping the recovery action available', () => {
+  pushLatest('probe', 'hosts', [{ id: 'dashboard', title: 'Dashboard unavailable', status: 'warn', chips: [],
+    detail: 'The router agent does not publish dashboard. Reinstall or update the router packages from Module settings → Router packages, then refresh readiness.' }])
+  render(<StatusCardsBlockView block={{ ...block, rowDetail: undefined,
+    note: { key: 'detail', startOpen: true }, rowActions: [{ label: 'Router packages', method: 'openSetup' }] }}
+    ctx={{ moduleId: 'probe', machineId: 'a', visible: true, compact: false, windowSec: 60 }} />)
+  expect(screen.getByText(/does not publish dashboard/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Router packages' })).toBeEnabled()
+})
+
 describe('status cards block: machine switch closes the drawer', () => {
   it('closes an open row-detail drawer when ctx.machineId changes', () => {
     pushLatest('probe', 'hosts', [

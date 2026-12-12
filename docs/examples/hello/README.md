@@ -45,7 +45,10 @@ Plus `systemctl reboot` (elevated) when you confirm **Reboot target machine** on
 
 Two ways.
 
-**In dev mode** — copy the folder into `modules/` and `npm run dev` picks it up (compiled at runtime, no rebuild):
+**In dev mode** — copy the folder into `modules/`, then start the server and
+renderer as described in [Development](../../DEVELOPMENT.md). Module folders
+are discovered when the server starts, so restart an already running
+`npm run dev:server`; Reload only rebuilds a module the app already lists:
 
 ```bash
 cp -r docs/examples/hello modules/hello
@@ -60,7 +63,9 @@ npm run modules:pack -- docs/examples/hello
 
 Then Settings → Modules → **From file**, pick the zip, read the checks, install. It runs immediately - no rebuild, no restart.
 
-To remove it again: Settings → Modules → Uninstall, or delete `modules/hello/`.
+To remove it again, use Settings → Modules → Uninstall. When working directly
+on a copied development folder, disable it before deleting the folder and
+restart the server afterward; deleting code alone is not the full uninstall cleanup.
 
 ## Renaming it for your own module
 

@@ -479,8 +479,14 @@ export function roundSample(v: number, digits = 2): number {
   return round(v, digits)
 }
 
-/** Average samples into at most `maxPoints` evenly spaced buckets. */
-function downsample(points: HistoryPoint[], maxPoints: number): HistoryPoint[] {
+/**
+ * Average samples into at most `maxPoints` evenly spaced buckets. A bucket's
+ * keys are the union over its points, and each key averages only the points
+ * that carry a finite number for it: an unread value is not 0. A key no point
+ * in the bucket has stays absent, so the chart draws a gap there. Exported for
+ * the unit test only.
+ */
+export function downsample(points: HistoryPoint[], maxPoints: number): HistoryPoint[] {
   if (points.length <= maxPoints || maxPoints <= 0) return points
   const span = points[points.length - 1].t - points[0].t
   if (span <= 0) return points.slice(-maxPoints)
@@ -491,12 +497,22 @@ function downsample(points: HistoryPoint[], maxPoints: number): HistoryPoint[] {
   const flush = (): void => {
     if (!bucket.length) return
     const avg: HistoryPoint = { t: bucket[bucket.length - 1].t }
-    for (const key of Object.keys(bucket[0])) {
-      if (key === 't') continue
-      let sum = 0
-      for (const p of bucket) sum += p[key] ?? 0
-      avg[key] = round(sum / bucket.length, 2)
+    const totals = new Map<string, { sum: number; count: number }>()
+    for (const p of bucket) {
+      for (const key of Object.keys(p)) {
+        if (key === 't') continue
+        const value: unknown = p[key]
+        if (typeof value !== 'number' || !Number.isFinite(value)) continue
+        const total = totals.get(key)
+        if (total) {
+          total.sum += value
+          total.count++
+        } else {
+          totals.set(key, { sum: value, count: 1 })
+        }
+      }
     }
+    for (const [key, { sum, count }] of totals) avg[key] = round(sum / count, 2)
     out.push(avg)
     bucket = []
   }

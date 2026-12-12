@@ -12,7 +12,16 @@ import {
 vi.mock('../../../server/log', () => ({ log: vi.fn() }))
 
 import { ModuleStorage, grantFor } from '../../../server/services/module-storage'
-import { moduleDataPath } from '../../../server/services/store'
+import {
+  deleteModuleConfig,
+  deleteModuleData,
+  moduleDataPath,
+  readModuleConfig,
+  readModuleData,
+  setModuleJsonLimits,
+  writeModuleConfig,
+  writeModuleData
+} from '../../../server/services/store'
 
 const DAY_MS = 86_400_000
 
@@ -334,5 +343,112 @@ describe('ModuleStorage: records', () => {
     // A crash mid-append leaves half a line behind.
     appendFileSync(file, '{"t":123,"n":2')
     expect(storage.query('fleet', 'daily').rows.map((r) => r.n)).toEqual([1])
+  })
+})
+
+describe('ModuleStorage: the JSON stores honour the declared maxKB', () => {
+  let storage: ModuleStorage
+  const ids = ['roomy', 'plain', 'greedy', 'split', 'stranger', 'unbounded', 'tiny']
+
+  /** A value whose pretty-printed JSON is a little over `kb` kilobytes. */
+  function payload(kb: number): { blob: string } {
+    return { blob: 'x'.repeat(kb * 1024) }
+  }
+
+  function declaring(id: string, configKB?: number, hostDataKB?: number): ModuleManifest {
+    const m = manifest(id)
+    m.storage = {
+      ...(configKB != null ? { config: { maxKB: configKB } } : {}),
+      ...(hostDataKB != null ? { hostData: { maxKB: hostDataKB } } : {})
+    }
+    return m
+  }
+
+  beforeEach(() => {
+    storage = new ModuleStorage()
+  })
+
+  afterEach(() => {
+    storage.setManifests([])
+    storage.dispose()
+    for (const id of ids) {
+      deleteModuleConfig(id)
+      deleteModuleData(id)
+    }
+  })
+
+  it('lets a module that declared 1024 KB write more than the 512 KB default', () => {
+    storage.setManifests([declaring('roomy', 1024, 1024)])
+    writeModuleConfig('roomy', payload(600))
+    writeModuleData('roomy', 'local', payload(600))
+    expect((readModuleConfig('roomy') as { blob: string }).blob).toHaveLength(600 * 1024)
+    expect((readModuleData('roomy', 'local') as { blob: string }).blob).toHaveLength(600 * 1024)
+  })
+
+  it('still refuses a write over the module\'s own limit, and names that limit', () => {
+    storage.setManifests([declaring('roomy', 1024, 1024)])
+    expect(() => writeModuleConfig('roomy', payload(1100))).toThrow(
+      /module "roomy" config payload is \d+ KB, larger than its 1024 KB limit \(storage\.config\.maxKB\)/
+    )
+    expect(() => writeModuleData('roomy', 'local', payload(1100))).toThrow(
+      /hostData payload .* its 1024 KB limit \(storage\.hostData\.maxKB\)/
+    )
+    expect(readModuleConfig('roomy')).toBeNull()
+  })
+
+  it('keeps 512 KB for an undeclared module and for a module with no grant at all', () => {
+    storage.setManifests([manifest('plain')])
+    expect(() => writeModuleConfig('plain', payload(600))).toThrow(/its 512 KB limit/)
+    expect(() => writeModuleData('plain', 'local', payload(600))).toThrow(/its 512 KB limit/)
+    expect(() => writeModuleConfig('stranger', payload(600))).toThrow(/its 512 KB limit/)
+    writeModuleConfig('plain', payload(500))
+    expect(readModuleConfig('plain')).not.toBeNull()
+  })
+
+  it('holds a declaration over the ceiling to 4096 KB', () => {
+    storage.setManifests([declaring('greedy', 8192)])
+    writeModuleConfig('greedy', payload(4000))
+    expect(() => writeModuleConfig('greedy', payload(4200))).toThrow(/its 4096 KB limit/)
+  })
+
+  it('holds even a grant handed over directly to the hard ceiling, and treats a non-positive one as the default', () => {
+    setModuleJsonLimits(new Map([['greedy', { configBytes: 8192 * 1024, hostDataBytes: 0 }]]))
+    expect(() => writeModuleConfig('greedy', payload(4200))).toThrow(/its 4096 KB limit/)
+    expect(() => writeModuleData('greedy', 'local', payload(600))).toThrow(/its 512 KB limit/)
+  })
+
+  it('treats a non-finite grant handed over directly as the default, not as the ceiling', () => {
+    setModuleJsonLimits(
+      new Map([['unbounded', { configBytes: Infinity, hostDataBytes: Number.NaN }]])
+    )
+    expect(() => writeModuleConfig('unbounded', payload(600))).toThrow(/its 512 KB limit/)
+    expect(() => writeModuleData('unbounded', 'local', payload(600))).toThrow(/its 512 KB limit/)
+    writeModuleConfig('unbounded', payload(500))
+    writeModuleData('unbounded', 'local', payload(500))
+    expect(readModuleConfig('unbounded')).not.toBeNull()
+    expect(readModuleData('unbounded', 'local')).not.toBeNull()
+  })
+
+  it('holds a module to a declaration below the default', () => {
+    storage.setManifests([declaring('tiny', 64, 64)])
+    expect(() => writeModuleConfig('tiny', payload(100))).toThrow(/its 64 KB limit/)
+    expect(() => writeModuleData('tiny', 'local', payload(100))).toThrow(/its 64 KB limit/)
+    writeModuleConfig('tiny', payload(50))
+    expect(readModuleConfig('tiny')).not.toBeNull()
+  })
+
+  it('limits config and per-host data separately', () => {
+    storage.setManifests([declaring('split', 1024)])
+    writeModuleConfig('split', payload(600))
+    expect(() => writeModuleData('split', 'local', payload(600))).toThrow(
+      /hostData payload .* its 512 KB limit/
+    )
+  })
+
+  it('drops back to the default once the module is no longer installed', () => {
+    storage.setManifests([declaring('roomy', 1024)])
+    writeModuleConfig('roomy', payload(600))
+    storage.setManifests([])
+    expect(() => writeModuleConfig('roomy', payload(600))).toThrow(/its 512 KB limit/)
   })
 })

@@ -7,6 +7,7 @@ import {
   resetHostKeyChallengesForTests
 } from '../../../server/services/known-hosts'
 import { resetStoreCacheForTests } from '../../../server/services/store'
+import { sshFingerprint } from '../../../src/lib/ssh-fingerprint'
 import { createTestTempDir, type TestTempDir } from '../../helpers/temp-dir'
 
 function challenge(
@@ -99,6 +100,31 @@ describe.sequential('SSH host-key confirmation binding', () => {
     expect(() => checkHostKey('swap.example', 2222, firstFingerprint)).toThrow(
       HostKeyError
     )
+  })
+
+  it('shows the fingerprint in the same OpenSSH form as the UI', () => {
+    const fingerprint =
+      '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
+    const shown = 'SHA256:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8'
+    expect(sshFingerprint(fingerprint)).toBe(shown)
+
+    const unknown = challenge('form.example', 22, fingerprint)
+    expect(unknown.message).toBe(`Unknown SSH host key for form.example:22 (${shown})`)
+    expect(unknown.message).not.toContain(fingerprint)
+    // The payload the UI confirms against keeps the stored hex form.
+    expect(unknown.hostKey.fingerprint).toBe(fingerprint)
+
+    checkHostKey('form.example', 22, fingerprint, {
+      fingerprint,
+      token: unknown.hostKey.token
+    })
+    const replacement = 'f'.repeat(64)
+    const changed = challenge('form.example', 22, replacement)
+    expect(changed.hostKey.kind).toBe('changed')
+    expect(changed.message).toBe(
+      `SSH host key for form.example:22 has changed (${sshFingerprint(replacement)})`
+    )
+    expect(changed.hostKey.fingerprint).toBe(replacement)
   })
 
   it('expires confirmations after the short challenge window', () => {

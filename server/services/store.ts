@@ -21,7 +21,12 @@ import {
   normalizeAppSettings
 } from '@shared/app-settings'
 import { isFiniteNumber, isRecord } from '@shared/validation'
-import { MODULE_ID_PATTERN, type ModuleRuntimeState } from '@shared/modules'
+import {
+  MODULE_ID_PATTERN,
+  MODULE_STORAGE_CEILINGS,
+  MODULE_STORAGE_DEFAULTS,
+  type ModuleRuntimeState
+} from '@shared/modules'
 import { isGithubRepoName } from './github'
 import { decryptString, encryptString, isEncrypted } from './secret'
 import {
@@ -444,13 +449,57 @@ function safeSegment(value: string): string | null {
   return /^[A-Za-z0-9._@-]+$/.test(value) ? value : null
 }
 
-/** A module that goes wrong should not be able to fill the disk. */
-const MODULE_JSON_MAX_BYTES = 512 * 1024
+/** The two module JSON stores, named the way the manifest's `storage` block names them. */
+type ModuleJsonStore = 'config' | 'hostData'
 
-function writeCappedJson(file: string, value: unknown): void {
+/** Bytes per store, from the module's storage grant. */
+export interface ModuleJsonLimits {
+  configBytes: number
+  hostDataBytes: number
+}
+
+/**
+ * What each installed module was granted for its two JSON stores. Handed over
+ * by module-storage.ts whenever its grants change (the same way it hands the
+ * secret store its grants), because this file cannot import that one: the
+ * import already runs the other way.
+ */
+let moduleJsonLimits = new Map<string, ModuleJsonLimits>()
+
+export function setModuleJsonLimits(limits: ReadonlyMap<string, ModuleJsonLimits>): void {
+  moduleJsonLimits = new Map(limits)
+}
+
+/**
+ * A module that goes wrong should not be able to fill the disk. A module with
+ * no grant on record - not installed, or written to before the host has read
+ * its manifest - gets the default, and nothing gets past the hard ceiling
+ * whatever was handed over.
+ */
+function moduleJsonLimit(moduleId: string, store: ModuleJsonStore): number {
+  const key = store === 'config' ? 'configBytes' : 'hostDataBytes'
+  const granted = moduleJsonLimits.get(moduleId)?.[key]
+  const limit =
+    typeof granted === 'number' && Number.isFinite(granted) && granted > 0
+      ? granted
+      : MODULE_STORAGE_DEFAULTS[key]
+  return Math.min(limit, MODULE_STORAGE_CEILINGS[key])
+}
+
+function writeCappedJson(
+  file: string,
+  value: unknown,
+  moduleId: string,
+  store: ModuleJsonStore
+): void {
   const text = JSON.stringify(value ?? null, null, 2)
-  if (Buffer.byteLength(text, 'utf8') > MODULE_JSON_MAX_BYTES) {
-    throw new Error(`payload is larger than ${MODULE_JSON_MAX_BYTES / 1024} KB`)
+  const limit = moduleJsonLimit(moduleId, store)
+  const bytes = Buffer.byteLength(text, 'utf8')
+  if (bytes > limit) {
+    throw new Error(
+      `module "${moduleId}" ${store} payload is ${Math.ceil(bytes / 1024)} KB, larger than its ` +
+        `${Math.floor(limit / 1024)} KB limit (storage.${store}.maxKB)`
+    )
   }
   writeAtomicPrivateFile(file, text)
 }
@@ -476,7 +525,7 @@ export function readModuleConfig(id: string): unknown {
 export function writeModuleConfig(id: string, value: unknown): void {
   const safe = safeSegment(id)
   if (!safe) throw new Error(`invalid module id "${id}"`)
-  writeCappedJson(moduleConfigPath(safe), value)
+  writeCappedJson(moduleConfigPath(safe), value, safe, 'config')
 }
 
 /**
@@ -523,7 +572,7 @@ export function writeModuleData(moduleId: string, hostKey: string, value: unknow
   const id = safeSegment(moduleId)
   const key = safeSegment(hostKey)
   if (!id || !key) throw new Error(`invalid module data key "${moduleId}/${hostKey}"`)
-  writeCappedJson(moduleDataFile(id, key), value)
+  writeCappedJson(moduleDataFile(id, key), value, id, 'hostData')
 }
 
 /** Every machine's copy at once - see the note on deleteModuleConfig. */

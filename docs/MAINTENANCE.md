@@ -133,7 +133,7 @@ See the [registry schema](../registry/README.md).
 | `data/secret.key` | yes — required to decrypt saved SSH/module credentials and retain the session secret |
 | `data/user-settings/` | yes — settings, module registry and module configuration |
 | `data/module-data/` | yes — per-machine data, records and secrets |
-| `data/known-hosts.json`, `data/sessions/` | yes |
+| `data/known-hosts.json`, `data/auth-lock.json`, `data/sessions/` | yes |
 | `data/metrics/`, old logs | no |
 
 A full backup must include the encryption key with the other data. Settings

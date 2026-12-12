@@ -6,12 +6,15 @@ import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@
 import { cn } from '@/lib/utils'
 import type { SelectOption } from './select-field'
 
-/** Keyboard navigation is cmdk's; remote search and paging are controlled by the caller. */
-export function SearchSelect<T extends string>({ value, onChange, options, className, disabled, id,
+/**
+ * Keyboard navigation is cmdk's; remote search and paging are controlled by the caller.
+ * An empty value shows the placeholder; a selected option whose label is empty shows its value.
+ */
+export function SearchSelect<T extends string>({ value, onChange, options, className, disabled, id, size,
   'aria-label': label, search, onSearchChange, onOpenChange, footer, loading = false
 }: {
   value: T; onChange: (value: T) => void; options: SelectOption<T>[]; className?: string
-  disabled?: boolean; id?: string; 'aria-label'?: string; search?: string
+  disabled?: boolean; id?: string; size?: 'sm' | 'default'; 'aria-label'?: string; search?: string
   onSearchChange?: (search: string) => void; onOpenChange?: (open: boolean) => void
   footer?: React.ReactNode; loading?: boolean
 }): React.JSX.Element {
@@ -20,11 +23,12 @@ export function SearchSelect<T extends string>({ value, onChange, options, class
   const selected = options.find(o => o.value === value)
   React.useEffect(() => { if (selected) setLast(selected) }, [selected])
   const setOpened = (next: boolean): void => { setOpen(next); onOpenChange?.(next) }
+  const shown = selected?.label || (last?.value === value ? last.label : '') || value
   return <Popover open={open} onOpenChange={setOpened}>
     <PopoverTrigger asChild>
       <Button type="button" id={id} role="combobox" aria-expanded={open} aria-label={label} disabled={disabled}
-        variant="outline" className={cn('justify-between font-normal', className)}>
-        <span className="truncate">{selected?.label ?? (last?.value === value ? last.label : value) ?? 'Select…'}</span>
+        variant="outline" size={size} className={cn('justify-between font-normal', className)}>
+        <span className={cn('truncate', !shown && 'text-muted-foreground')}>{shown || 'Select…'}</span>
         <ChevronsUpDown aria-hidden className="ml-2 size-3.5 shrink-0" />
       </Button>
     </PopoverTrigger>

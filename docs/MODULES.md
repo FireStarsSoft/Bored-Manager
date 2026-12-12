@@ -257,7 +257,7 @@ To bring a quarantined module back: update its source for the new app version an
 | `data/secret.key` | **kept** (passwords and the session secret stay decryptable) |
 | `data/user-settings/module-config/<id>.json` | **kept** — it sits inside `user-settings/`, so a rule the user changed survives the module folder being replaced |
 | `data/module-data/<id>/` | **kept** — what each module remembers per machine: tags it invented, job history, saved forms, its record sets and its secret store. The credentials in that last one stay readable because `data/secret.key` is kept in the row above; restore a `data/` without it and they are not lost but they are unreadable, which `ctx.secretList()` reports per key rather than hiding |
-| `data/known-hosts.json`, `data/connections.json`, `data/sessions/` | **kept** — SSH host keys, saved targets, and browsers that stay logged in |
+| `data/known-hosts.json`, `data/connections.json`, `data/auth-lock.json`, `data/sessions/` | **kept** — SSH host keys, saved targets, login lockouts, and browsers that stay logged in |
 | `data/metrics/` (chart history) | deleted, a module's own streams with it |
 
 

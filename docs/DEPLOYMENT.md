@@ -93,7 +93,7 @@ On a new Linux machine the bootstrap is one command (see the README). `install.s
 
 `--repair` is steps 6 and 7, in the current folder — what `run.sh` and the in-app updater call. That is how a v0.3.4 install is healed on update.
 
-`--refresh` stops the app, deletes the install folder except accounts / settings / UI config / `data/module-data/` / the secret key / known hosts, then copies the new tree, restores those files, rebuilds and starts the service. Custom modules, metrics, sessions and logs are discarded.
+`--refresh` stops the app, deletes the install folder except accounts / settings / UI config / `data/module-data/` / the secret key / known hosts / the login lockouts (`data/auth-lock.json` and its `.bak`), then copies the new tree, restores those files, rebuilds and starts the service. Custom modules, metrics, sessions and logs are discarded.
 
 `--renew` is a factory reset: after a `YES` prompt (or `--yes` when there is no TTY) it removes the user unit and the whole folder, then installs from scratch.
 
@@ -169,7 +169,7 @@ Non-blocking warnings: the new version is not newer than the installed one (rein
 2. Wait for the app process to disappear (up to 2 minutes).
 3. Rename **the whole app folder** to `<folder-name>.update-backup-<yyyymmdd-hhmmss>` next to it.
 4. Copy the new version into the original path.
-5. Restore from the backup: `data/connections.json` if still present (legacy), `data/user-settings/`, `data/users/`, `data/secret.key`, `data/module-data/`, `data/known-hosts.json`, `data/sessions/`. Metrics history and logs are not kept.
+5. Restore from the backup: `data/connections.json` if still present (legacy), `data/user-settings/`, `data/users/`, `data/secret.key`, `data/module-data/`, `data/known-hosts.json`, `data/auth-lock.json` (and its `.bak` recovery copy), `data/sessions/`. Metrics history and logs are not kept.
 6. Restore **modules** — every folder in the backup's `modules/` the new version does not ship, which since 0.4.3 is all of them.
 7. `install.sh --repair`. If that fails **and** modules were restored, move them to `modules-disabled/` and build once more.
 8. Write `data/update-result.json` (`ok`, `version`, `error`, `finishedAt`, `logPath`) and copy the log to `data/update.log`.
@@ -187,6 +187,7 @@ The next start reads `data/update-result.json` and shows a notice — pushed to 
 | `data/secret.key` | **kept** — otherwise saved passwords and the session cookie secret would not decrypt |
 | `data/module-data/` | **kept** |
 | `data/known-hosts.json` | **kept** |
+| `data/auth-lock.json` (and `.bak`) | **kept** — an update does not lift a login lockout; `./bored-manager unlock` does |
 | `data/sessions/` | **kept** — browsers stay logged in |
 | `data/user-settings/settings.json` | **kept and migrated** |
 | `data/user-settings/modules.json` | **kept** |

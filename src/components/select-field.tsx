@@ -39,7 +39,7 @@ export function SelectField<T extends string>({
   id?: string
 }): React.JSX.Element {
   if (options.length > 20) return <SearchSelect value={value} onChange={onChange} options={options}
-    className={className} disabled={disabled} id={id} aria-label={ariaLabel} />
+    className={className} disabled={disabled} id={id} size={size} aria-label={ariaLabel} />
   return (
     <Select value={value} onValueChange={(v) => onChange(v as T)} disabled={disabled}>
       <SelectTrigger id={id} size={size} aria-label={ariaLabel} className={cn('w-fit', className)}>

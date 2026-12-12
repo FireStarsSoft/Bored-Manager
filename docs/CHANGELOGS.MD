@@ -62,9 +62,33 @@ Not tagged and not published. Source version 0.8.0 (`package.json`).
 - **SSH host key fingerprints** are shown the way OpenSSH prints them,
   `SHA256:` followed by unpadded base64, on the three screens that ask to trust
   a host. They were shown as hex before, which does not match what
-  `ssh-keygen -lf` prints. The stored value is unchanged.
+  `ssh-keygen -lf` prints. The stored value is unchanged. The SSH host-key
+  error message uses the same form.
+- **Login lockouts survive updates.** `install.sh --refresh` now keeps
+  `data/auth-lock.json` and its `.bak` recovery copy, and in-app updates started
+  from this version onward carry them over too. The in-app update *to* 0.8.0
+  still runs the previous version's updater, so that one update still lifts
+  lockouts. `scripts/verify-lifecycle.sh` has not been run on these changes.
+
+**For module authors (storage)**
+
+- **A declared `storage.config.maxKB` / `storage.hostData.maxKB` is honoured.**
+  Writes were held to a flat 512 KB whatever the manifest declared; now the
+  module's own grant applies, 512 KB by default and 4096 KB at most. A module
+  that declared less than 512 is now held to what it declared. A module that
+  declares more than 512 needs `minAppVersion: "0.8.0"`: older apps keep the
+  512 KB cap.
 
 **Fixes and small changes**
+
+- Long-window chart thinning (the server's `downsample` and the browser's
+  `thin`) no longer counts a missing value as 0. Each value is averaged over the
+  samples that read it, and a bucket with no reading leaves a gap.
+- A searchable select shows the "Select…" placeholder when nothing is
+  selected, shows the value when the selected option has an empty label, and
+  `SelectField` keeps its `size` when it switches to the searchable form.
+- The module rules page lists `commandMethod` on a `terminal` block among the
+  fields that need a newer app (0.6.0; an older app refuses the install).
 
 - A `stat` sparkline no longer draws a value that was not read as 0. A point
   whose value is missing or not a finite number is left without a value.

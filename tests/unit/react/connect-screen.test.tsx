@@ -35,11 +35,13 @@ vi.mock('@/lib/api', () => ({
 vi.mock('@/components/confirm-dialog', () => ({
   ConfirmDialog: ({
     open,
-    onConfirm
+    onConfirm,
+    message
   }: {
     open: boolean
     onConfirm: () => void
-  }) => (open ? <button onClick={onConfirm}>Trust this host</button> : null)
+    message: React.ReactNode
+  }) => (open ? <div role="alertdialog">{message}<button onClick={onConfirm}>Trust this host</button></div> : null)
 }))
 
 vi.mock('@/components/ui/tooltip', () => ({
@@ -51,6 +53,7 @@ vi.mock('@/components/ui/tooltip', () => ({
 describe('ConnectScreen host-key confirmation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.connect.mockReset()
     vi.stubGlobal(
       'ResizeObserver',
       class {
@@ -61,14 +64,15 @@ describe('ConnectScreen host-key confirmation', () => {
     )
   })
 
-  it('resubmits the exact fingerprint and one-use token from the challenge', async () => {
-    const fingerprint = 'a'.repeat(64)
+  it.each(['unknown', 'changed'])('shows the OpenSSH fingerprint for a %s key and resubmits the unchanged hash and token', async (kind) => {
+    // Independently observed with ssh-keygen on the acceptance VM's pinned key.
+    const fingerprint = '696afea876f56ceda22c184c6c1c3160b17ab07efc566b1ebb1dca35e246a091'
     mocks.connect
       .mockResolvedValueOnce({
         ok: false,
         error: 'Unknown host key',
         hostKey: {
-          kind: 'unknown',
+          kind,
           host: 'server.example',
           port: 22,
           fingerprint,
@@ -89,6 +93,8 @@ describe('ConnectScreen host-key confirmation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
 
     await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('SHA256:aWr+qHb1bO2iLBhMbBwxYLF6sH78Vmseux3KNeJGoJE')
+    expect(screen.getByRole('alertdialog')).not.toHaveTextContent(fingerprint)
     fireEvent.click(await screen.findByRole('button', { name: 'Trust this host' }))
     await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(2))
 

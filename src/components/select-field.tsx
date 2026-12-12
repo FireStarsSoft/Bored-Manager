@@ -7,6 +7,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { SearchSelect } from './search-select'
 
 export interface SelectOption<T extends string> {
   value: T
@@ -37,6 +38,8 @@ export function SelectField<T extends string>({
   'aria-label'?: string
   id?: string
 }): React.JSX.Element {
+  if (options.length > 20) return <SearchSelect value={value} onChange={onChange} options={options}
+    className={className} disabled={disabled} id={id} aria-label={ariaLabel} />
   return (
     <Select value={value} onValueChange={(v) => onChange(v as T)} disabled={disabled}>
       <SelectTrigger id={id} size={size} aria-label={ariaLabel} className={cn('w-fit', className)}>

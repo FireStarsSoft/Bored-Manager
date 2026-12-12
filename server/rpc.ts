@@ -65,16 +65,17 @@ export interface RpcRouterLimits {
 }
 
 export const RPC_LIMITS: RpcRouterLimits = {
-  // A checked module form may carry a client-read text file (OpenWRT account
-  // lists are capped at 1 MiB). Keep a hard bound, but leave room for the RPC
-  // envelope and JSON escaping; apply omits those large fields after check.
-  maxPayload: 2 * 1024 * 1024,
+  // Checked module forms allow a 4 MiB text bundle. A selected file and the
+  // paste fallback may both be populated; CRLF becomes escaped JSON on the
+  // wire. Keep room for both fields and the envelope, with a finite ceiling.
+  // The module still enforces its own file limit; apply omits the large fields.
+  maxPayload: 16 * 1024 * 1024,
   ratePerSecond: 30,
   rateBurst: 60,
   maxQueuedFrames: 64,
-  // Visibility-gated module tables can legitimately contain several thousand
-  // compact rows. They are never pushed every tick, but one response must fit.
-  maxQueuedBytes: 8 * 1024 * 1024,
+  // One allowed inbound frame must fit this queue. Outbound replies keep their
+  // separate 8 MiB per-message ceiling below; queue length/rate also stay bounded.
+  maxQueuedBytes: 16 * 1024 * 1024,
   outboundHighWater: 2 * 1024 * 1024,
   outboundHardLimit: 8 * 1024 * 1024,
   outboundRetryMs: 25,

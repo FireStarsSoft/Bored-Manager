@@ -69,7 +69,12 @@ function StatContent({
     if (!block.spark || !Array.isArray(sparkValue)) return []
     return (sparkValue as Array<Record<string, unknown>>)
       .filter((p) => p && typeof p === 'object' && typeof p['t'] === 'number')
-      .map((p) => ({ t: p['t'] as number, v: Number(p[sparkKey as string]) || 0 }))
+      .map((p): ChartPoint => {
+        const value = p[sparkKey as string]
+        const point: ChartPoint = { t: p['t'] as number }
+        if (typeof value === 'number' && Number.isFinite(value)) point.v = value
+        return point
+      })
   }, [block.spark, sparkValue, sparkKey])
 
   return (

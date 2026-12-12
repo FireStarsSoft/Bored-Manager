@@ -20,7 +20,7 @@ tag, after the version bump is already committed.
 | Need | Why | Check |
 |---|---|---|
 | Linux, macOS or WSL2 | `scripts/package.sh`, `verify-lifecycle.sh` and `install.sh` are bash and assume POSIX tools | `uname -s` |
-| Node **20 or newer** | what CI runs, and what `engines` expects | `node -v` |
+| Node **20.19+ on 20.x, or 22.12+** | the locked Vite build toolchain's engine range; CI uses current Node 20.x | `node -v` |
 | A clean checkout on the branch you are releasing | the packager walks the working tree, not the index — an uncommitted file ships | `git status --porcelain` prints nothing |
 | `gh`, authenticated, with `repo` scope | the release workflow uses it; you need it to check the result | `gh auth status` |
 | Push rights **and tag rights** on the repository | a protected tag pattern fails after the commit is already pushed | `gh api repos/<owner>/<repo> --jq .permissions` |
@@ -95,8 +95,10 @@ memorising:
 7. **Commit**, then tag and push:
 
    ```bash
-   git tag v0.6.0
-   git push origin main --follow-tags
+   VERSION="$(node -p 'require("./package.json").version')"
+   git tag -a "v$VERSION" -m "Bored Manager $VERSION"
+   git push origin main
+   git push origin "v$VERSION"
    ```
 
 8. **Watch the workflow.** `release.yml` re-runs everything above, then does two
@@ -108,7 +110,7 @@ memorising:
    | Gate | A failure means |
    |---|---|
    | Verify tag matches package version | the tag and `package.json` disagree — delete the tag, fix, re-tag |
-   | `npm run check` | something passed locally and not on Node 20; do not re-run hoping |
+   | `npm run check` | source, dependencies or environment disagree with the local checks; inspect the failure before retrying |
    | `modules:verify` | `modules.lock.json` is stale — `npm run modules:lock` and commit |
    | `verify-lifecycle.sh` | install/update/uninstall broke; the archive would strand people mid-update |
    | Install from the release archive | the archive is not installable. Nothing is published |
@@ -145,9 +147,10 @@ In the module's own repository.
    curl -sL <download-url> | sha256sum
    ```
 
-   A mismatch is not fatal to installing — it costs the user a warning — but it
-   means the two builds differ, and that is worth understanding before you vouch
-   for one in the catalog.
+   A mismatch means the builds differ. A catalog entry carrying the step 4 hash
+   cannot verify the published asset; a first-party repository may still
+   receive owner trust. Resolve the mismatch
+   before vouching for the published archive in the catalog.
 
 ---
 
@@ -291,7 +294,7 @@ All of these ticked means the app and its modules are ready to install, update
 and manage. Any of them unticked means they are not, whatever the workflow said.
 
 - [ ] Tag and `package.json` / `module.json` version agree
-- [ ] `npm run check` passes locally on Node 20 or newer
+- [ ] `npm run check` passes locally on a Node version supported by the locked toolchain
 - [ ] `modules.lock.json` is regenerated and committed
 - [ ] The channel tables in `ARCHITECTURE.md` match the code (`npm test` proves it)
 - [ ] `CHANGELOGS.MD` (app) or `<id>/CHANGELOG.md` (module) has an entry

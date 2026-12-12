@@ -1,265 +1,191 @@
 # Maintenance
 
-The schema versions that need care, what to test before a release, reviewing a community module, and reading the logs when something goes wrong.
-
-**The release procedure itself lives in [RELEASE.md](RELEASE.md)** — prerequisites, then every step in order for the app, a module, an agent or package series, and the catalog. This file is what to know *around* that procedure; it is deliberately not a second copy of it.
+Use this reference for schema changes, release verification, catalog review and
+operational diagnosis. The ordered release procedure is in
+[RELEASE.md](RELEASE.md); archive and update mechanics are in
+[DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Release checklist
 
-Moved to **[RELEASE.md](RELEASE.md)**, which covers the app, modules, the agent
-and package sub-releases, the catalog, verification and rollback in one
-sequence. Two things that used to live in this list stayed here because they are
-about knowing rather than doing:
-
-- **[Schema versions](#schema-versions)** — which numbers to bump, and what a
-  bump costs. `MODULE_API_VERSION` is the expensive one: it forces every module
-  repository to re-release.
-- **[Keeping the two required-file lists in step](#keeping-the-two-required-file-lists-in-step)**
-  — `REQUIRED_ENTRIES` and `REQUIRED_UPDATE_ENTRIES`. Getting one without the
-  other produces an archive that packages cleanly and then refuses to install.
+Follow [RELEASE.md](RELEASE.md#8-release-readiness-checklist). Before changing a
+schema or adding a required runtime file, also check the two sections below.
 
 ## What to test before releasing
 
-Not exhaustive — the things that break quietly:
+Run destructive first-run and lifecycle checks only in a disposable test
+installation. Automated checks and a successful build do not cover every
+interactive or target-dependent behavior.
 
 | Area | Check |
 |---|---|
-| First run | Delete `data/`, start: density is auto-detected, the sidebar has only Overview, Packages, Terminals and Settings, the Overview still shows CPU/memory/network/disk with top consumers, and Settings → Modules lists the **eight** listed first-party repositories without being told and offers an install for each. Services is not among them by design; typing `FireStarsSoft/Bored-Manager-Services` installs it with an `official` badge and no unknown-source dialog |
-| Auth off / on | With auth off, the UI is usable with no login. Enable it (after setting `bored-admin`'s password): `/api/*` is 401 until login; lockout after 5 failures; `./bored-manager unlock` clears it |
-| Enable / disable | Toggle each module: its page and cards appear and disappear at once, and `data/app.log` shows no poller left behind |
-| Reload | Edit a module file, press Reload: the new spec/main runs, no server restart |
-| Install | Pack a module, install it from file, from a URL, and from the catalog: its widget appears, can be dragged, and its position survives a restart |
-| Update a module | Install a higher, an equal and a lower version: info / warning / warning, and the confirmation dialog names the right one |
-| Unverified module | A zip whose sha256 is not in the catalog: the "Unverified module" dialog; the same bytes as a catalog entry: `catalog-verified`, no extra dialog |
-| Broken module | Install one that does not compile, or that imports `fs`: the compile check errors, the previous folder is restored |
-| Integrity | Edit a file in a module folder, press Verify: "files modified" |
-| App update with modules | Update over an install that has a custom module: the module is still there afterwards |
-| Charts | 30s and 24h, on an Overview card and a detail page: axis labels are clear of the plot, the grid is visible in both directions |
-| Sudo and no sudo | Connect without a sudo password: per-process network and disk figures degrade with a stated reason instead of showing nothing |
-| Missing tools | A target with no `nvidia-smi`, no `docker`, no `lm-sensors`: each page says what is missing |
-| Clean close | Stop the server while a container log stream and a terminal are open: nothing is left running on the target |
-| Many clients | Two browsers: connect from A, B follows; a `tab` collector runs while either has the page open |
+| First run | New `data/`: Overview, Packages, Terminals and Settings work; core cards show readings; eight first-party repositories are offered; Services installs by repository name |
+| Auth off/on | Anonymous access works when off; enabling requires the admin password; protected API/socket access requires a session; lockout and host-side unlock work |
+| Account isolation | A second account cannot see or operate another account's target or terminals; admin retains access |
+| Connections | Local and SSH connect, reconnect and disconnect; unknown/changed host-key prompts; independent browser machine selection |
+| Module lifecycle | Enable/disable and reload take effect immediately; disable stops pollers/streams; uninstall removes code, config, records and secrets |
+| Install/update | File, URL and catalog paths grade and install; failed compile restores the prior module; reinstall/downgrade requires confirmation |
+| Trust/integrity | Exact fresh catalog binding earns verification; file upload does not; edited module files are reported and refused unless `BM_DEV=1` |
+| Paged data | Server filter/sort/page requests preserve counts, unread/audit/error states; stale data is labelled; selection stays in its page/scope; hidden views stop polling |
+| Dynamic choices | Search and paging request the right target/scope, retain the selected value and report failed/unread responses |
+| App update | Previous-version accounts, settings, credentials, sessions and installed modules survive; incompatible modules are reported/quarantined |
+| Missing permissions/tools | No sudo or missing optional tools produces a useful reason; unread data is not displayed as measured zero |
+| Charts | Short/long windows, card/detail layouts, axis labels, reduced motion and retained history |
+| Multi-client cleanup | Detail collection runs while any authorized viewer needs it; closing/disconnecting releases the correct streams and terminals |
 
 ## Schema versions
 
-Six numbers version an interface, and each has its own rule.
+Read the constants and validators at the paths below before changing a format.
+The numbers describe independent interfaces.
 
-### `SETTINGS_VERSION` (`shared/types.ts`) — **7**
+| Interface | Current version | Change rule |
+|---|---|---|
+| `SETTINGS_VERSION`, `shared/types.ts` | 7 | Bump for a changed existing shape; add the conversion in `normalizeAppSettings()` in `shared/app-settings.ts` |
+| `MODULE_API_VERSION`, `shared/modules.ts` | 2 | Bump only for a breaking runtime or renderer contract; modules with another `apiVersion` are refused |
+| `registryVersion`, `shared/modules.ts` | 1 | Unsupported catalog formats produce an empty catalog |
+| `REGISTRY_CACHE_VERSION`, `server/services/registry.ts` | 1 | Discard/refetch an unsupported cache; no migration required |
+| `CACHE_VERSION`, `server/services/module-updates.ts` | 1 | Same discard/refetch rule for release lookup results |
+| Module storage usage ledger, `server/services/module-storage.ts` | 1 | Recompute from module record files rather than migrate |
+| `data/users/users.json` | 2 | Reader accepts v1/v2; v1 accounts default `sessionVersion` to 1; writer emits v2 |
 
-Bump when an existing field **changes shape**, not when one is added — a new field is filled from the defaults automatically.
+Settings normalization creates a fresh known-field document, fills missing
+values from defaults and rewrites an older version. Keep guarded migration
+branches so old installations and imported settings still convert. Existing
+migrations include module flags/widgets (v3), server/auth/update (v4), theme
+(v5), Docker → Container keys (v6), and allowed Hosts/proxy trust (v7).
 
-The conversion goes in `normalizeAppSettings()` in `shared/app-settings.ts`:
+Optional manifest/block fields generally do not require a module API bump:
+older validators ignore them. Runtime members may be absent and renderer
+behavior may be silently ignored, so modules using additions must set the
+appropriate `minAppVersion`. See the SDK [versioning rules](MODULE-RULESET.md#versioning).
+A breaking module API bump requires compatible releases from every module
+repository, plus an update to the Hello example.
 
-- read the old field from the raw object (typed through a `LegacySettings` interface, not `any`);
-- write the new shape;
-- keep the old branch guarded by the version, so a file two versions old still converts.
-
-`loadSettings()` rewrites the file immediately when the version on disk differs.
-
-- v3 → v4 moved `lastUpdateUrl` to `update.lastUrl` and filled `server` / `auth` / `update`.
-- v4 → v5 carried a pre-theme file over as dark (the only theme that build had).
-- v5 → v6 renamed the Docker module's interval keys and Overview widget ids to `container`.
-- v6 → v7 added `server.allowedHosts` (extra Host/Origin names) and `server.trustProxy` (trust forwarding headers from a loopback reverse proxy).
-
-### `MODULE_API_VERSION` (`shared/modules.ts`) — **2**
-
-Bump when the contract in `ModuleContext` or `ModuleMainInstance` changes in a way that breaks an existing module, **or** when the renderer half's shape changes (v2 replaced `entries.renderer` with `ui/*.json`). The app refuses any module whose `apiVersion` is not exactly this number, so a bump means **every module has to be updated and repackaged**: all nine first-party repositories (table below), each of which needs its own release afterwards, plus the worked example in `docs/examples/hello/`, which is the only module left in this repository.
-
-Adding an optional member to `ModuleContext` is not a breaking change and does not need a bump. Nor is adding an optional *manifest* field: `manifestProblems()` checks the fields it knows and ignores the rest, so a manifest carrying something a older app has never heard of still installs there. The same holds for an optional field on an existing *block*: `specProblems()` validates what it knows and never rejects a spec for carrying more, so an older renderer draws the block and ignores the clause. That is what let the `storage` block reach all nine module repositories in 0.5.0, and `storage.secrets` plus the `attention` clause do the same in 0.6.0 — and it is worth being deliberate about, because a bump would have stopped every installed module until its repository re-released.
-
-The cost of not bumping is that an older app fails **quietly** in the spec case: the block renders and simply never asks for attention. `minAppVersion` is what makes that loud again, so a module using either of the 0.6.0 additions declares `0.6.0` — see the versioning rules in [MODULE-RULESET.md](MODULE-RULESET.md#versioning).
-
-### `registryVersion` (`shared/modules.ts`) — **1**
-
-Version of `registry/modules.json`. A file the app does not speak is treated as an empty catalog, not as an error.
-
-### `REGISTRY_CACHE_VERSION` (`server/services/registry.ts`) — **1**
-
-Version of `data/registry-cache.json`. Bump when the cached shape changes; a
-cache the app does not speak is discarded and refetched, so there is no
-conversion to write.
-
-### `CACHE_VERSION` (`server/services/module-updates.ts`) — **1**
-
-Version of `data/module-updates-cache.json`, which holds what each module
-repository last said its newest release is. Same rule as above: unrecognised
-means refetch, never error.
-
-### Module storage ledger (`data/module-data/usage.json`) — **1**
-
-Written by `server/services/module-storage.ts`. Deliberately *not* in the list
-of things that need a conversion: it is a cache of figures every one of which
-can be recomputed by walking the record folders, so a version the app does not
-recognise is simply rewritten on the next flush.
-
-### `users.json` `version` — **2**
-
-`data/users/users.json`. `read()` ignores a missing/invalid file and accepts version 1 or 2; a version-1 file (no per-user `sessionVersion`) is treated as if every account's were 1, so an old file still loads. `write()` always emits `version: 2`. Bump again only if the shape changes further.
-
-The module registry file (`data/user-settings/modules.json`) is normalised field-by-field with a fallback, so a missing or unexpected value degrades instead of throwing.
+The module registry (`data/user-settings/modules.json`) is normalized
+field by field; a malformed optional value should degrade without preventing
+server startup.
 
 ## Keeping the two required-file lists in step
 
-The list of files a release cannot be missing appears twice on purpose — once where an archive is produced and once where one is accepted:
-
-| Place | Role |
+| List | Purpose |
 |---|---|
-| `REQUIRED_ENTRIES` in `scripts/package.sh` | what the packager refuses to publish without (a **superset**: `modules/modules.lock.json`, `registry/modules.json`, `docs/MODULE-RULESET.md`, `scripts/update.sh`, …) |
-| `REQUIRED_UPDATE_ENTRIES` in `server/services/update-archive.ts` | what the in-app updater refuses to install without (the files needed to boot and rebuild) |
+| `REQUIRED_ENTRIES`, `scripts/package.sh` | Files the packager requires; includes additional distribution files |
+| `REQUIRED_UPDATE_ENTRIES`, `server/services/update-archive.ts` | Files the in-app updater requires to boot and rebuild |
 
-The packager's list must include everything the updater checks, or a zip built here can fail the in-app check. When you add a core file, add it to **both**.
+The packaging list must contain every path the updater requires. Add a new
+mandatory runtime file to both lists. Classify new root entries in the
+packager's include/exclude lists too; `package.sh --check` rejects unknown ones.
 
 ## Releasing a first-party module
 
-Every first-party module is maintained outside this repository and reaches users through Settings → Modules rather than through a release here. There are nine, and the app ships none of them:
+Module versions and releases belong to their own repositories. The current
+[README module table](../README.MD#modules) lists all nine. Services uses the id
+`service-fleet` because `services` is reserved for an app history stream; it is
+intentionally absent from both the built-in listing and catalog.
 
-| Module | id | Repository | Left the app in | Notes |
-|---|---|---|---|---|
-| Processes | `processes` | [FireStarsSoft/Bored-Manager-Processes](https://github.com/FireStarsSoft/Bored-Manager-Processes) | 0.4.3 | |
-| Network | `network` | [FireStarsSoft/Bored-Manager-Network](https://github.com/FireStarsSoft/Bored-Manager-Network) | 0.4.3 | |
-| Disk & storage | `disk` | [FireStarsSoft/Bored-Manager-Disk](https://github.com/FireStarsSoft/Bored-Manager-Disk) | 0.4.3 | |
-| Sensors | `sensors` | [FireStarsSoft/Bored-Manager-Sensors](https://github.com/FireStarsSoft/Bored-Manager-Sensors) | 0.4.3 | |
-| GPU | `gpu` | [FireStarsSoft/Bored-Manager-GPU](https://github.com/FireStarsSoft/Bored-Manager-GPU) | 0.4.2 | |
-| Container | `container` | [FireStarsSoft/Bored-Manager-Container](https://github.com/FireStarsSoft/Bored-Manager-Container) | 0.4.2 | |
-| Services | `service-fleet` | [FireStarsSoft/Bored-Manager-Services](https://github.com/FireStarsSoft/Bored-Manager-Services) | 0.4.2 | **unlisted** - not in `OFFICIAL_MODULES`, no catalog entry; trusted through `isOfficialModuleRepo` |
-| BMC | `bmc` | [FireStarsSoft/Bored-Manager-BMC](https://github.com/FireStarsSoft/Bored-Manager-BMC) | 0.4.2 | |
-| OpenWRT | `openwrt` | [FireStarsSoft/Bored-Manager-OpenWRT](https://github.com/FireStarsSoft/Bored-Manager-OpenWRT) | 0.4.1 | |
+Follow [RELEASE.md](RELEASE.md#3-releasing-a-module) to publish, then update the
+catalog only after the asset exists. Preserve `minAppVersion` as well as the
+version, URL, hash and review date. `OFFICIAL_MODULES` is discovery and needs an
+app release to change; `registry/modules.json` is exact-archive review and is
+read from the update repository without waiting for an app release.
 
-The repository is named `-Services` but the module id stays `service-fleet`: `services` is in `RESERVED_MODULE_IDS`, and `package-module.mjs` requires the folder name to equal the manifest id.
-
-Each module release is a two-repository step, in this order:
-
-1. In the module repo: bump `<id>/module.json`, add a changelog section, `npm run check`, tag `v<version>` and push. Its release workflow re-runs every check, packs `<id>-<version>.zip` and attaches it with a `.sha256`.
-2. Here: update that module's object in `registry/modules.json` — `version`, `download` (the new release asset), `sha256` (the value in the release notes) and `verifiedAt`. Nothing else changes.
-
-**A module repository is not installable until step 1 has published a release.** These repositories keep the module in `<id>/` alongside `shared/`, `vendor/`, `tests/` and `scripts/`, so the default-branch source zip has no root `findArchiveRoot` can find (`server/services/download.ts`) and typing the repository name into Settings ends in `MODULE_ARCHIVE_INVALID`. Settings shows such a repository as `no-release` with its Install button disabled, which is the honest answer, but it does mean a module split out of this repository has to be released before the app stops shipping it — which is the order all nine were done in.
-
-### Where a module id is written down more than once
-
-| Place | Effect of getting it wrong |
-|---|---|
-| `<id>/module.json` and the folder name | `package-module.mjs` refuses to pack |
-| `modules/modules.lock.json` (empty since 0.4.3) | a module in the lock is `source: 'default'`; one the lock has stopped mentioning becomes `'zip'` on the next start |
-| `OFFICIAL_MODULES` in `shared/modules.ts` | which repository Check for updates asks about |
-| `registry/modules.json` | which archive an install can be verified against |
-
-Note the asymmetry: adding a module to the **built-in list** means editing `shared/modules.ts` and shipping an app release, while adding a **catalog** entry takes effect for every install as soon as it is merged. That is the trade — the built-in list is always there and works offline, the catalog changes without waiting for anyone to update.
-
-The archive is packed with a fixed timestamp rather than the clock, so the same source always packs to the same bytes: `npm run pack` in the module repo prints the sha256 a published release must have, and `curl -sL <download> | sha256sum` confirms the entry after the fact. A mismatch is not fatal — the module still installs, the user just gets the `unverified-source` warning — so check it rather than assume it.
-
-**Never add the entry before the release exists.** This repository's `main` *is* the catalog every install reads, so an object pointing at an unpublished asset is a 404 in everyone's Settings → Modules until the release catches up. Until an entry lands, installing from the repository name or from the zip still works - for a first-party repository it grades `official-owner` and installs without a dialog; for anybody else's it raises the `unverified-source` warning.
-
-**Eight of the nine have an entry.** Each was added only after its release was
-published, and each is refreshed the same way when that repository tags a new
-one: `npm run pack` in the module repo prints the `sha256` the published asset
-must have, `verifiedAt` is the day it was reviewed.
-
-**Services deliberately has none, and is not in `OFFICIAL_MODULES` either.** It
-is installed by typing `FireStarsSoft/Bored-Manager-Services` into Settings.
-Removing it from the catalog was not enough on its own: `mergeListings` folds
-catalog entries into the same list, so an entry would have kept it on the page
-that it was supposed to be off. Do not "fix" its absence from either list by
-adding it back - it is off both on purpose, and `isOfficialModuleRepo` is what
-keeps it trusted anyway.
-
-The object follows the same shape for all the listed ones - Disk as the worked
-example:
-
-```json
-{
-  "id": "disk",
-  "name": "Disk & storage",
-  "description": "Throughput, IOPS, latency and utilisation per block device, every disk and partition on the machine, file system usage with inodes, and I/O per process.",
-  "author": "Bored Manager",
-  "homepage": "https://github.com/FireStarsSoft/Bored-Manager-Disk",
-  "repo": "FireStarsSoft/Bored-Manager-Disk",
-  "version": "2.1.1",
-  "minAppVersion": "0.4.0",
-  "download": "https://github.com/FireStarsSoft/Bored-Manager-Disk/releases/download/v2.1.1/disk-2.1.1.zip",
-  "sha256": "<sha256 of that exact asset>",
-  "verifiedAt": "<YYYY-MM-DD>"
-}
-```
+A multi-directory repository with `<id>/`, `shared/`, tests and tooling needs a
+published module zip: its default-branch source archive is not an installable
+module root. See [MODULE-REPO.md](MODULE-REPO.md).
 
 ## Reviewing a community module
 
-Someone opens a pull request that adds one object to `registry/modules.json`. Before merge:
+Before merging an entry into `registry/modules.json`:
 
-- [ ] `id` matches the module's `module.json`; `version` / `minAppVersion` / `download` / `sha256` / `verifiedAt` (`YYYY-MM-DD`) are filled.
-- [ ] `sha256` is of **that exact zip** (`sha256sum` / `Get-FileHash`), not of the unpacked folder.
-- [ ] `download` is a GitHub release asset, reachable without a login. (This
-  holds for the shipped `hello` entry too: its zip is not produced by CI, so a
-  release that moves it needs `npm run modules:pack -- docs/examples/hello`
-  and the asset attached by hand - until then the entry is illustrative.)
-- [ ] The module installs on a current app: every installer check is `pass` or an accepted `warning` (missing docs is a warning — ask for README/CHANGELOG).
-- [ ] `main/index.ts` only talks to the target through `ctx`; no `fs` / `child_process` / other modules / npm packages.
-- [ ] Specs have no `http://` or `https://`. A URL in compiled main is a warning — read it, do not rubber-stamp.
-- [ ] Destructive methods (`reboot`, `kill`, `rm`) are behind `confirm` (or `kind: "danger"`) in the spec.
-- [ ] `dispose()` stops every poller and stream. `applyPollers()` is idempotent. `reset()` drops counters.
-- [ ] The page degrades with a stated reason when the tool it needs is missing.
+- Match `id`, `version` and `minAppVersion` to the manifest. Fill the direct
+  download URL, exact zip SHA-256 and `verifiedAt` date.
+- Re-download the published asset and check its hash. Do not vouch for an
+  example URL or a module archive that has not been published.
+- Review the code as well as the hash. Main code must use `ctx` for target
+  access, stay inside permitted imports, stop its work on dispose and validate
+  all command inputs.
+- Install it in a test app. Resolve errors, review warnings, confirm destructive
+  actions, and verify its missing-tool/permission behavior.
+- Check specs contain no URLs, declare supported methods/streams, and use a
+  sufficiently high `minAppVersion` for their features.
 
-Then merge. The app picks the new catalog up within 24 hours, or immediately after Catalog → Refresh. Updating an entry (new reviewed version) is the same checklist with a new `sha256` and `verifiedAt`.
+The catalog is cached for 24 hours and can be refreshed in Settings. Stale
+entries may remain visible after a fetch failure but cannot grant verification.
+Verification requires exactly one fresh entry matching id, version, source URL
+and zip hash; the installer refreshes that binding again before applying a
+verified install. Uploaded files have no source URL and remain unverified.
+See the [registry schema](../registry/README.md).
 
 ## Logs
 
-| File | Contents |
+| Path | Contents |
 |---|---|
-| `data/app.log` | App lifecycle, written synchronously so it survives a crash. Keeps the history of every run, one separator with the pid per run. The first line prints the build timestamp — compare it to be sure which bundle is running. |
-| `data/update.log` | The log of the last app update, copied in by `update.sh` |
-| `data/update-result.json` | `{ ok, version, error, finishedAt, logPath }` — read at the next start and pushed to every browser that connects until one of them acknowledges it |
-| `data/server.pid` | The running server |
-| `journalctl --user -u bored-manager -e` | When the systemd user unit is registered |
-
-Startup diagnosis: the last line of `app.log` tells you how far it got. `listening on http://…` means it is up. Look for `client N connected` and poller start/stop lines.
+| `data/app.log` | Lifecycle log, including startup/build information and collector start/stop messages |
+| `data/update.log` | Last app update transaction |
+| `data/update-result.json` | `{ ok, version, error, finishedAt, logPath }`; shown on reconnect until acknowledged |
+| `data/server.pid` | Running server PID used by the launcher |
+| `journalctl --user -u bored-manager -e` | Service output when a systemd user unit is registered |
 
 ## Data the app writes
 
 | Path | Kept across an app update |
 |---|---|
-| `data/users/` | yes |
-| `data/secret.key` | yes — and it has to be, or every saved SSH password **and** every credential a module keeps under `data/module-data/<id>/secrets/` becomes undecryptable at once. It is not rotated and has no envelope, so a `data/` restored without it keeps the entries and loses the values; `ctx.secretList()` reports those as unreadable per key so a module can ask for them again rather than authenticating with nothing |
-| `data/user-settings/settings.json` | yes, migrated |
-| `data/user-settings/modules.json` | yes |
-| `data/module-data/` | yes |
-| `data/known-hosts.json` | yes |
-| `data/sessions/` | yes |
-| `data/metrics/` | no |
-| `data/*.log` | no |
+| `data/users/` | yes — accounts and saved targets |
+| `data/secret.key` | yes — required to decrypt saved SSH/module credentials and retain the session secret |
+| `data/user-settings/` | yes — settings, module registry and module configuration |
+| `data/module-data/` | yes — per-machine data, records and secrets |
+| `data/known-hosts.json`, `data/sessions/` | yes |
+| `data/metrics/`, old logs | no |
 
-The metrics folder is self-limiting: at every write, files older than the retention are deleted, and if the total exceeds the cap (200 MB by default) the oldest hours are dropped. Settings → Data & storage shows the exact figures and has *Write now* and *Clear history*.
+A full backup must include the encryption key with the other data. Settings
+export is only the settings document. A restored secret store without its key
+retains entries but cannot read their values; modules can distinguish that from
+an unset credential through `ctx.secretList()` and `ctx.secretGet()`.
+
+Metrics expire by retention and disk limit. Settings → Data & storage shows
+usage and supports explicit flush/clear. Module record sets have their own
+retention/grants; clearing one module's records leaves its credentials, whereas
+uninstall removes its config and entire module-data folder.
 
 ## Recurring chores
 
-| When | What |
+| Change | Check |
 |---|---|
-| Every release | the checklist above |
-| After touching `modules/` | `npm run modules:lock` |
-| After changing a chart | check both `Sparkline` and `DetailChart` — they share the layout constants |
-| After adding a dependency | check it has no native component (see the note in [DEVELOPMENT.md](DEVELOPMENT.md)); `licenses.mjs` picks it up for Settings → About on the next `build`/`dev` |
-| After changing an RPC channel | update `Api` in `src/lib/api.ts` **and** `src/lib/ws-api.ts`; the first is the only type the renderer sees |
-| After adding a core file | both `REQUIRED_ENTRIES` lists |
+| Module folders | Regenerate `npm run modules:lock`, then verify |
+| Shared SDK/UI contract | Update the rule set and validate real consumers with `modules:consumers`; keep runtime verification separate |
+| Charts | Check both `Sparkline` and `DetailChart` |
+| Dependencies | Review optional/native behavior; build/dev regenerates the bundled license list |
+| RPC channels | Update `src/lib/api.ts`, `src/lib/ws-api.ts` and the Architecture channel tables; `npm test` checks agreement |
+| Mandatory runtime file | Both required-file lists above |
 
 ## When an update reported an error
 
-The next start shows an error notice; the detail is in `data/update.log` and `data/update-result.json`. The common cases:
+Read `data/update.log` and `data/update-result.json` first.
 
-1. **"Could not move ... aside"** — a process still holds a file in the app folder. Close terminals pointing at it and try again. **Nothing has been changed** at this point.
-2. **"install.sh --repair exited with code ..."** — installing dependencies or building failed (no network to npm, missing system libraries, out of disk space). The script already rolled back, so the old version is back; the end of `update.log` has what npm said.
-3. **A `<folder-name>.update-backup-<timestamp>` folder is still next to the app folder** — that is the backup of the old version. Normally it is deleted on success or restored on rollback; if it is still there the machine was switched off mid-update. If the current app works, delete that folder; if it is broken or incomplete, delete the app folder and rename the backup back.
-4. **Modules listed as quarantined** — they are in `modules-disabled/`. Update each for the new app version and install its zip from Settings → Modules.
+| Symptom | Handling |
+|---|---|
+| Could not move the old folder aside | Close processes holding it and retry; the swap has not begun |
+| Repair/build failed | The transaction attempts rollback; inspect the end of the log for dependency, toolchain or disk errors |
+| A sibling `<folder>.update-backup-<timestamp>` remains after interruption | Keep it until the current installation has been checked. If the new tree is broken, stop it and restore the backup to the original path |
+| Quarantined modules | Update them for the app version and reinstall from Settings → Modules |
 
-Installing by hand is always a way out: unpack the new zip over the app folder (keeping `data/`) and run `./install.sh --repair`.
+For manual recovery, keep a copy of the broken installation and its data,
+unpack a known release into a clean destination, restore persistent data, and
+run `./install.sh --repair`. Do not overwrite or delete the only backup before
+verifying the replacement.
 
 ## Unlock and forgotten passwords
 
-**Lockout** (HTTP 423 after too many wrong passwords): on the host,
+Clear lockout on the host:
 
 ```bash
 ./bored-manager unlock
-# same thing:
+# Standalone equivalent:
 node out/server/unlock.mjs
 ```
 
-That clears `data/auth-lock.json`. Failures are counted per username and per client address; unlock wipes every counter. The server reads the file on every login attempt, so this takes effect immediately.
+Unlock clears every per-username and per-address counter immediately.
 
-**Forgotten `bored-admin` password:** there is no reset in the UI on purpose. On the host, set `auth.enabled` to `false` in `data/user-settings/settings.json`, restart, open Settings → Server & users, set a new password, then turn auth back on. (With auth off you are `bored-admin` without logging in.)
+For a forgotten admin password, edit only `auth.enabled` to `false` in the
+existing `data/user-settings/settings.json`, restart, set the password in
+Settings → Server & users, then enable login again. With authentication off,
+clients act as admin; keep access restricted while doing this.

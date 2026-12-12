@@ -15,18 +15,23 @@ Everything except four pages is a module:
 | The services tracker (what the app itself is running) | |
 | The metrics history on disk, the app updater, the session registry | |
 
-**The app ships no modules.** `modules/` in a release holds nothing but `modules.lock.json`, and since 0.4.3 that file records an empty set. It is still there, and still required in the archive, because it is what tells a first start that nothing on the machine is a **default module** — without it, whatever the user later installed would read as having shipped with the app.
+**Fresh installs ship no modules.** The release's `modules/` contains only the required, empty `modules.lock.json`. A module named in that lock is a **default module**; the empty lock prevents later user installs from being mistaken for defaults. Uninstalling a default module does not let the app restore it automatically.
 
-A default module is one the lock names: it behaves exactly like a module you install yourself, with one difference — if you uninstall it, the app cannot put it back on its own. That distinction now only ever describes a module carried over from an older app.
+All nine first-party modules are developed and released separately under
+`FireStarsSoft/Bored-Manager-<name>`. Settings lists eight automatically.
+**Services is intentionally absent from the built-in list and catalog**:
+enter `FireStarsSoft/Bored-Manager-Services`, paste its release URL or upload
+its module zip. An install by repository name or repository URL retains first-party owner
+trust; a direct zip URL or an uploaded file is unverified. Processes, Network, Disk, Sensors and GPU
+install enabled; Container, Services, BMC and OpenWRT install **disabled**
+(`defaultEnabled: false`).
 
-**All nine first-party modules are released separately.** OpenWRT left in 0.4.1; GPU, Container, Services and BMC in 0.4.2; Processes, Network, Disk and Sensors in 0.4.3. Each is developed and released in its own repository and installed like any other module — from `FireStarsSoft/Bored-Manager-<name>`, from its release zip, or from the reviewed catalog. Settings lists **eight** of them without being told (see *The list Settings offers*); **Services** is deliberately not one of them, and is installed by typing its repository name. Being unlisted does not make it third-party: it is under a first-party owner, so it still installs without the unknown-source warning — see *Catalog and trust*. Processes, Network, Disk, Sensors and GPU install enabled; Container, Services, BMC and OpenWRT install **disabled** (`defaultEnabled: false`).
+**Compatibility:** releases 0.4.1–0.4.3 moved the first-party modules out of the app (OpenWRT in 0.4.1; GPU, Container, Services and BMC in 0.4.2; Processes, Network, Disk and Sensors in 0.4.3). Upgrades retain existing copies, versions and enabled states; those modules then update from their own repositories. Only a fresh install starts empty. See [What an app update does to modules](#what-an-app-update-does-to-modules).
 
-An app updated from an earlier version **keeps the copies it already had** (see *What an app update does to modules* below), at their existing version and on/off state — nothing disappears. What changes is that they stop being replaced by the app's own version and update from their own repository instead. Only a fresh install starts empty.
+Overview cards remain in the app independently of installed detail pages:
 
-Two things stay in the app even though they look like they belong to a module, and both are deliberate:
-
-- **The Network and Disk I/O cards on the Overview** are fed by the machine-wide rates in the `system` stream, not by those modules. They keep working when the modules are off, which is the point: a summary of the machine should not depend on which detail pages are installed.
-- **The Top processes card** is fed by the app's own top-consumers collector, for the same reason. Its two extra sweeps still follow the modules that need them: `/proc/PID/io` only runs when the Disk module is installed and enabled, and the `ss` dump only when the Network module is.
+- **Network and Disk I/O** use machine-wide rates from the `system` stream and keep working when those modules are off.
+- **Top processes** uses the app's top-consumers collector. Its extra `/proc/PID/io` sweep requires Disk installed and enabled; the `ss` dump requires Network installed and enabled.
 
 ## The lifecycle
 
@@ -47,16 +52,14 @@ flowchart LR
 | Reload | no | no | Recompile `main/` → `.dist/main.mjs`, cache-bust `import()`, activate again. |
 | Install / update / uninstall | no | no | The module is a folder. esbuild compiles its main half; the renderer already knows how to draw `ui/*.json`. |
 
-Which of the two an install lands on is the manifest's `defaultEnabled`: a module that ships off comes up off, the same as it would if it had been in the folder at boot, and enabling it is one click in Settings → Modules. An **update** never touches that - whatever the user chose is what the module comes back as, on or off.
-
-Disabling is what you want for "stop collecting this". Uninstalling is for "remove the code". Reload is for "I edited the files on disk".
+New installs follow `defaultEnabled`; updates preserve the user's enabled state. Enable a disabled module in Settings → Modules. Disable to stop collection, uninstall to remove code, and reload after editing files on disk.
 
 ### What stopping a module actually does
 
-Every one of those transitions goes through the same deactivation, in this order, so a module can never be half-running:
+Every stop, reload, update or uninstall uses this deactivation order:
 
 1. Its `dispose()` is called, with a working `ctx`, so it can shut things down politely.
-2. Its `ctx` is revoked — every member throws from here on, whatever reference the module kept.
+2. Its `ctx` is revoked: retained references cannot issue commands or write state. Members reject, throw or become inert as listed in [the revocation table](MODULE-RULESET.md#how-an-emit-is-delivered).
 3. Its RPC channels are unregistered, so a browser that still has the page open gets an error rather than reaching code that is no longer supposed to run.
 4. Every poller `ctx.createPoller` handed out is stopped and every command `ctx.stream` started is killed. Anything left at this point is a bug in the module and is logged as one.
 
@@ -88,18 +91,18 @@ Settings → **Modules** shows one list built from two sources that mean differe
 | An installed module | `data/user-settings/modules.json` | "This copy came from `owner/repo`." Recorded at install time, and it overrides both of the above — someone running their own fork must be told about their fork's releases |
 | A first-party owner | `OFFICIAL_MODULE_OWNERS` in `shared/modules.ts` | "This repository is ours, whether or not any list names it." Not a source of listings — it adds nothing to the list — but it decides whether a repository the user typed in is shown as `official` and installs without the unknown-source confirmation |
 
-**The built-in list is discovery, not verification.** It says where a module lives; it says nothing about the bytes of any release. It carries no version, no download URL and no hash, on purpose: those belong to a single release, and pinning them into the app would restore exactly the coupling that moving these modules into their own repositories removed. Installing from this list runs through the same checks as anything else, and only a catalog entry can make an install `catalog-verified`.
+The built-in list supplies repository locations without release versions, URLs or hashes. Every install still runs the standard checks; only a matching catalog entry earns `catalog-verified`.
 
-Two buttons, two different remote reads, deliberately not merged — behind one button there would be no way to tell which had failed:
+The two refresh buttons read separate sources:
 
 | Button | Reads | Costs |
 |---|---|---|
 | **Refresh catalog** | one file on the update repository, through `raw.githubusercontent.com` | not part of the GitHub API budget |
 | **Check for updates** | `api.github.com/repos/<repo>/releases/latest`, once per distinct repository | one request each, capped at three at a time |
 
-Nothing here runs on its own. Opening Settings reads only what is already cached (`modules:directory`), so it costs no API budget; `modules:updatesRefresh` is the one thing that asks GitHub, and only that button reaches it. Answers are cached in `data/module-updates-cache.json` for 6 hours, a repository that fails keeps its last known answer rather than reverting to "unknown", and when GitHub reports its unauthenticated limit (60 requests an hour, shared with the app's own update check) as spent, the reset time is recorded and nothing is asked until it passes.
+Opening Settings reads the cached `modules:directory`; only **Check for updates** (`modules:updatesRefresh`) queries GitHub. Results are cached in `data/module-updates-cache.json` for 6 hours. A failed repository retains its last known answer. When GitHub reports the unauthenticated limit exhausted (60 requests/hour, shared with app updates), the app waits until the recorded reset time.
 
-Which version is installed is read when the answer is assembled rather than stored with it, so a module installed a second ago already reads as up to date without spending a request to discover it.
+The installed version is read when assembling the answer, so a new install updates its displayed status without another request.
 
 ## Updating a module where it is listed
 
@@ -115,24 +118,20 @@ Every installed module's row carries an **Update** button next to Uninstall. It 
 | that one repository could not be read | whatever GitHub said |
 | the newest release needs a newer app | `Needs Bored Manager <min>+ (this is <app>)` |
 
-A button that disappears when it cannot be used is a button nobody can ask a question about: a module nobody has checked and a module that genuinely has no release would look identical. Dimmed with a reason, they do not.
-
-When it can be pressed it names the version — **Update to 2.3.7** — and pressing it starts exactly the check/grade/install pipeline a pasted URL starts. It does not install anything on its own; the checks come first, in the same panel.
+When available, the button names the target version, such as **Update to 2.3.7**, and opens the same check/grade/install pipeline as a pasted URL. Installation still requires reviewing the checks.
 
 ### The panel, and where it appears
 
-One panel, under the row the operation is about — not at the foot of the card, which is somewhere else entirely once the list is long enough to scroll. It holds, in order:
+The operation panel sits under its module row and shows:
 
-1. the phase and a progress bar, while work is running;
-2. a **collapsed console** headed `Console (12 lines)`, holding the whole transcript of the operation;
-3. the checks table, once the archive has been graded;
+1. phase and progress while running;
+2. a collapsed `Console (12 lines)` transcript;
+3. the checks after grading;
 4. **Install** and **Discard**.
 
-The transcript is one running account rather than whichever phase is current — `resolving owner/repo` → the release it picked → `downloading …` → `downloaded N bytes` → `unpacking …` → `checking against the module rules …` → `graded <id>@<version>: N passed, M warnings, K errors` → `copying into modules/<id> …` → `compiling …` → `activating …` → `<id>@<version> compiled and running`. Failures are prefixed `!!`. It is capped at the last 400 lines, trimmed from the front, and it starts empty for each new operation.
+The transcript covers resolution, download, unpacking, grading, copying, compilation and activation. Failures use `!!`. Each operation starts empty and retains its last 400 lines. On failure it stays collapsed with `Console (12 lines) - see what failed`; the error alert appears above it.
 
-It stays **collapsed on failure**. The error already has an alert of its own directly above it; unrolling four hundred lines of compiler output to repeat that would bury the sentence saying what to do. The summary changes to `Console (12 lines) - see what failed` instead.
-
-Which module the panel belongs to is `ModuleInstallState.moduleId`: the row whose Update button was pressed, then the id in the staged manifest as soon as that can be read. It decides **placement only** — what is installed is decided by the staged manifest and the one-use confirmation token, never by an id a client sent. An operation with no row to sit under (the manual URL box, or a picked file before its manifest is readable) draws the same panel at the foot of the card.
+`ModuleInstallState.moduleId` controls placement: first the row whose Update button was pressed, then the staged manifest id once available. The staged manifest and one-use confirmation token determine what is installed; a client-supplied id does not. Manual URLs or files without a readable manifest use the same panel at the card's foot.
 
 ## Catalog and trust
 
@@ -142,25 +141,30 @@ Every archive the installer grades is hashed (SHA-256 of the **zip bytes**, befo
 
 | Check id | Level | Meaning |
 |---|---|---|
-| `catalog-verified` | pass | The URL you installed from is a catalog entry's `download` and the zip's `sha256` matches it. Only a URL install can earn this — a picked file has no provenance to bind to an entry, so it always shows the warning below, even when it is byte-for-byte a reviewed release |
+| `catalog-verified` | pass | Exactly one fresh catalog entry matches the source URL, module id/version and zip SHA-256. Only URL installs can earn this; uploaded files have no source URL, even when their bytes match a reviewed release |
 | `official-owner` | pass | No catalog entry matched, but the archive came from a repository under a first-party owner (`OFFICIAL_MODULE_OWNERS`). Provenance, not review: it says who published it, not that anybody checked this build |
-| `unverified-source` | warning | Not a URL install, not listed, not a first-party repository, or the hash does not match — confirm before installing |
+| `unverified-source` | warning | No exact catalog binding and no first-party source provenance; uploaded files always receive this check. Confirm before installing |
 | `default` | warning | This would overwrite a module that **shipped with the app** (`source: "default"`) |
 
-A GitHub host or a file you picked is `trusted` for the older "Source of the archive" warning; a zip from somewhere else is not. That is independent of the catalog: a github.com link is not automatically the reviewed version of that module, and a file on disk can still be a byte-for-byte copy of a reviewed release.
+A GitHub host or a file you picked is `trusted` for the separate "Source of the
+archive" check. That does not grant catalog verification. Stale catalog data
+may remain visible but cannot verify an install. Before applying an install
+that earned `catalog-verified`, the installer refreshes the catalog and requires
+the same unique id/version/URL/hash binding; a changed entry requires a new
+check.
 
 This is a trust signal, not a security boundary. A module still runs with the same access to the target machine as the app itself. sha256 only proves the bytes match what was reviewed.
 
-**What owner-trust costs, stated plainly.** `official-owner` skips the unknown-source confirmation for every repository under a first-party owner — including one created by mistake, and one created by somebody who has taken over that account. It is a bet on the account rather than on any particular module, and it is made because the app already downloads its own updates from that same account: asking the user to vouch for it a second time, for a module, would be theatre rather than a check. It deliberately does **not** grant `catalog-verified`, which needs an entry naming one exact archive by hash — a repository is a moving target and a hash is not.
+`official-owner` skips unknown-source confirmation for **every** repository under a first-party owner, including accidental repositories or a compromised account. It trusts the same account that publishes app updates. It does not grant `catalog-verified`, which requires one exact archive's hash.
 
-See `registry/README.md` for the file schema and [MODULE-RULESET.md](MODULE-RULESET.md#getting-into-the-catalog) for how to propose an entry.
+See the [registry schema](../registry/README.md) and [MODULE-RULESET.md](MODULE-RULESET.md#getting-into-the-catalog) for how to propose an entry.
 
 ## Where the state lives
 
 | Path | What |
 |---|---|
 | `modules/<id>/` | The module itself: manifest, `main/`, `ui/`, its README and CHANGELOG. `.dist/` is compiled at runtime and is not shipped. |
-| `modules/modules.lock.json` | Version and hash of every module that shipped with the release. Empty since 0.4.3, because the app ships none — it is still required, since a first start reads a module the lock does not mention as one the user installed rather than one that was built in. Generated by `npm run modules:lock`. |
+| `modules/modules.lock.json` | Required default-module version/hash inventory; empty on current fresh installs. Generated by `npm run modules:lock`. |
 | `data/user-settings/modules.json` | The app's record per module: enabled, installed version, hash, where it came from (`source`, and `repo` when that was a GitHub repository), when. |
 | `data/user-settings/settings.json` | `overviewWidgets` keys like `gpu.summary`, and the `overviewLayout` positions of module cards. |
 | `data/user-settings/module-config/<id>.json` | A module's **own** settings, through `ctx.configGet/configSet`. Shared by every target machine. |
@@ -171,13 +175,11 @@ See `registry/README.md` for the file schema and [MODULE-RULESET.md](MODULE-RULE
 | `data/registry-cache.json` | Last fetched catalog. |
 | `data/module-updates-cache.json` | What each module repository last said its newest release is, and the time GitHub's API limit resets if it was reported spent. Written only by Check for updates. |
 
-The registry lives next to the settings rather than inside the module folders, for two reasons: an app update carries `data/user-settings/` over, so a custom module stays enabled across updates; and the recorded hash has to live somewhere the module itself cannot rewrite. The same reasoning puts `module-config/` there: an override the user set survives reinstalling the module that reads it.
+The registry and module config live under `data/user-settings/` so app updates retain enabled states, integrity records and user overrides. Per-machine data lives under `data/module-data/`. Config and per-host JSON documents each default to 512 KB; excess writes throw.
 
-`module-data/` is under `data/` rather than `data/user-settings/` because it belongs to a machine, not to a preference — it is closer to the metrics history than to a setting, and like the history it is not worth carrying to a different install. The two JSON documents default to 512 KB each; a module that writes more gets an exception rather than a full disk.
+Manifest `storage` requests are clamped to `MODULE_STORAGE_CEILINGS`; use `ctx.storageGrant()` to read actual limits and `clampedBy`. Omitting `storage` preserves the default grants. Secrets default to 32 entries of 4 KB, with a 256-entry ceiling.
 
-How much of any of it a module gets is **declared and granted** rather than fixed. A module states what it needs in its manifest's `storage` block and the app answers with what it will actually keep — clamped against `MODULE_STORAGE_CEILINGS`, and reported back through `ctx.storageGrant()` so a module reads the granted figure rather than the one it asked for. A manifest that declares nothing is granted the caps that were fixed and undeclared before the block existed, so nothing changes for a module that never asks. Secrets are the one part budgeted by **count** rather than by bytes — 32 entries of 4 KB by default, 256 at the ceiling — because the figure worth reading in a manifest is how many credentials a module keeps, and a byte budget would invite an encrypted store to be used as a second config file. Settings → Data & storage lists every module against its grant, and can clear one module's records without touching another's. That Clear takes the records and **leaves the secrets**: it is one confirm away and is about rows a module accumulated, not about making somebody re-enter every password they have saved. Uninstalling is the one thing that takes those.
-
-Every path above is keyed by the module id, and the id is the only thing a module can put in one: `ctx` binds `<id>` itself rather than taking it as an argument, and the two segments that do come from outside (the id, the host key) are refused unless they are a plain name, so a module cannot end up sharing a file with another one. A history stream name has the same rule from the other direction — a module may write `<id>` and `<id>-<name>` and nothing else.
+Settings → Data & storage shows usage against grants. A module's **Clear** removes its records and leaves credentials; uninstall removes both. `ctx` binds storage to the module id. Plain-name validation of module ids and host keys prevents path sharing, and history writes are limited to `<id>` and `<id>-<name>`.
 
 ### What uninstalling removes
 
@@ -195,9 +197,7 @@ An **update** never comes through here — `install()` swaps the folder in place
 
 ## Integrity
 
-Every module folder is hashed with SHA-256: each file's relative path (NUL-terminated) and then its bytes, in sorted path order. **`.dist/` is skipped** — it is build output, rebuilt on demand, and is not in the lock file.
-
-Sorting makes the digest independent of directory order, and hashing paths as well means renaming a file changes the hash even when no content did.
+Module integrity uses SHA-256 over each file's NUL-terminated relative path and bytes, in sorted path order. Directory ordering cannot affect it; renames do. **`.dist/` is excluded** because it is rebuilt on demand.
 
 The hash is recorded at install time, from the lock file for the modules that shipped with the app. It is checked at every start and whenever you press **Verify**:
 
@@ -232,23 +232,9 @@ The full check table is in [MODULE-RULESET.md](MODULE-RULESET.md#the-checks-the-
 
 ### When an interrupted operation cannot be undone
 
-Each step above is journalled under `data/module-transactions/`, and the next
-start rolls back whatever was in flight. Occasionally it cannot: the disk that
-filled up is still full, a permission still refuses, a `data/` directory was
-put back by hand without its snapshot. The app starts anyway and says so in
-Settings → Modules, with the reason. Until it is settled, installing, updating
-and removing modules is blocked and the module that transaction belongs to is
-kept switched off - its folder may be half of one version and half of another.
+Each step is journalled under `data/module-transactions/`; the next start rolls back interrupted work. If rollback fails (for example, full disk, permissions or a missing data snapshot), the app starts with a reason in Settings → Modules. It blocks installs, updates and removals, and keeps the affected module disabled until resolved.
 
-**Retry recovery** runs the same pass again, which is what to use once the disk
-has room or the permission is fixed; it needs no restart. **Discard** is the way
-out when it will never succeed. It only stops the blocking - nothing is deleted:
-the journal is kept as `<id>.json.discarded`, its snapshot of the module's
-config and data stays beside it, and the previous version of the module folder
-is moved to `data/module-transactions/<id>.backup` rather than removed. The
-module's own folder is left exactly as the interrupted operation left it, and
-the module stays switched off until you reload it (or install it again) - which
-is how you tell the app the files on disk are the ones that should run.
+**Retry recovery** repeats rollback without restarting after the underlying problem is fixed. **Discard** removes the block while retaining evidence: the journal becomes `<id>.json.discarded`, its config/data snapshot remains, and the previous module folder moves to `data/module-transactions/<id>.backup`. The interrupted module folder is unchanged and stays disabled until explicitly reloaded or reinstalled.
 
 ## What an app update does to modules
 
@@ -263,7 +249,7 @@ To bring a quarantined module back: update its source for the new app version an
 
 | Data | After an app update |
 |---|---|
-| Default modules | replaced by the new version's |
+| Modules included in both releases | replaced by the new version's copy; current releases include none |
 | Custom modules | **kept**, or quarantined in `modules-disabled/` if they do not build |
 | `data/user-settings/modules.json` | **kept** — enabled/disabled choices survive |
 | `data/user-settings/settings.json` | kept and migrated |

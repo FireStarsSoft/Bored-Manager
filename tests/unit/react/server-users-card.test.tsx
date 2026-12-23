@@ -11,6 +11,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { ServerUsersCard } from '@/tabs/settings/ServerUsersCard'
 
 const mocks = vi.hoisted(() => ({
@@ -201,5 +202,33 @@ describe('ServerUsersCard restart guidance', () => {
     await saveNewPort()
 
     expect(screen.queryByText(/Nothing is supervising this process/)).not.toBeInTheDocument()
+  })
+
+  it('puts the restart button under the text of the notice, not in the icon column', async () => {
+    mocks.updateSettings.mockResolvedValue({ ...baseSettings, restartRequired: true })
+
+    await saveNewPort()
+
+    const button = screen.getByRole('button', { name: 'Restart server' })
+    expect(button.parentElement?.parentElement).toHaveAttribute('data-slot', 'alert')
+    expect(button.parentElement).toHaveClass('col-start-2')
+  })
+})
+
+describe('ServerUsersCard accounts without a password', () => {
+  afterEach(() => {
+    cleanup()
+  })
+
+  it('puts the button under the text of the notice, not in the icon column', async () => {
+    mocks.users.mockResolvedValue([{ username: 'bored-admin', hasPassword: false }] as never)
+    render(
+      <TooltipProvider>
+        <ServerUsersCard />
+      </TooltipProvider>
+    )
+    const button = await screen.findByRole('button', { name: 'Set a password for bored-admin' })
+    expect(button.parentElement?.parentElement).toHaveAttribute('data-slot', 'alert')
+    expect(button.parentElement).toHaveClass('col-start-2')
   })
 })

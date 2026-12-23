@@ -38,6 +38,7 @@ export function TerminalsTab({ active }: { active: boolean }): React.JSX.Element
   const terminals = useApp((s) => s.terminals)
   const refreshTerminals = useApp((s) => s.refreshTerminals)
   const showNotice = useApp((s) => s.showNotice)
+  const noticeError = useApp((s) => s.noticeError)
   const [activeId, setActiveId] = React.useState<string>('')
   const [customOpen, setCustomOpen] = React.useState(false)
   const [customCmd, setCustomCmd] = React.useState('')
@@ -53,13 +54,17 @@ export function TerminalsTab({ active }: { active: boolean }): React.JSX.Element
   }, [terminals, activeId])
 
   const create = async (preset: TerminalPreset, customCommand?: string): Promise<void> => {
-    const res = await createTargetTerminal(preset, 100, 30, customCommand)
-    if (!res.ok) {
-      showNotice('error', res.error)
-      return
+    try {
+      const res = await createTargetTerminal(preset, 100, 30, customCommand)
+      if (!res.ok) {
+        showNotice('error', res.error)
+        return
+      }
+      await refreshTerminals()
+      setActiveId(res.info.id)
+    } catch (err) {
+      noticeError(err)
     }
-    await refreshTerminals()
-    setActiveId(res.info.id)
   }
 
   const close = async (id: string): Promise<void> => {
@@ -88,7 +93,7 @@ export function TerminalsTab({ active }: { active: boolean }): React.JSX.Element
           onValueChange={setActiveId}
           className="shrink-0 border-b border-border"
         >
-          <TabsList variant="line" className="h-auto w-full justify-start overflow-x-auto px-2 py-1.5">
+          <TabsList variant="line" className="group-data-horizontal/tabs:h-auto w-full justify-start overflow-x-auto px-2 py-1.5">
             {terminals.map((t) => (
               <div key={t.id} className="relative flex shrink-0 items-center">
                 <TabsTrigger value={t.id} className="pr-7 text-xs">

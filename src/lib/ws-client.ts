@@ -81,6 +81,18 @@ export function isTransportNoise(err: unknown, state: WsState): boolean {
   return err.code === 'SOCKET_CLOSED' && state !== 'open'
 }
 
+/**
+ * The arguments as they go on the wire, without the optional ones the caller
+ * left out at the end. JSON has no undefined: inside an array it becomes null,
+ * and the server reads that as a value somebody sent and refuses it. A gap in
+ * the middle still travels as null, because the ones after it need their place.
+ */
+function wireArgs(args: unknown[]): unknown[] {
+  let length = args.length
+  while (length > 0 && args[length - 1] === undefined) length--
+  return args.slice(0, length)
+}
+
 function socketUrl(): string {
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${scheme}//${location.host}/ws`
@@ -153,7 +165,7 @@ export class WsClient {
     // one, and no caller may be left waiting for an answer that cannot come.
     this.openedOnce = false
     this.outbox = []
-    this.rejectPending(new Error('signed out'))
+    this.rejectPending(new RpcClientError('signed out', 'UNAUTHORIZED'))
     // Detached before the close so nothing from this socket can run again:
     // the close event arrives a turn later, by which time boot() may already
     // have put a replacement in this.socket (see the guards in open()).
@@ -180,12 +192,12 @@ export class WsClient {
         timer: null
       })
       this.armHead()
-      this.write({ kind: 'invoke', id, channel, args })
+      this.write({ kind: 'invoke', id, channel, args: wireArgs(args) })
     })
   }
 
   send(channel: string, ...args: unknown[]): void {
-    this.write({ kind: 'send', channel, args })
+    this.write({ kind: 'send', channel, args: wireArgs(args) })
   }
 
   on(channel: string, cb: Listener): () => void {

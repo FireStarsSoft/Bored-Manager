@@ -361,7 +361,7 @@ function ServerUsersCard(): React.JSX.Element {
                 </>
               )}
             </AlertDescription>
-            <div className="mt-2">
+            <div className="col-start-2 mt-2">
               <Button
                 variant="secondary"
                 size="sm"
@@ -452,7 +452,7 @@ function ServerUsersCard(): React.JSX.Element {
                 An account without a password cannot sign in, and a login can only be required once{' '}
                 <span className="mono">{DEFAULT_USERNAME}</span> has one.
               </AlertDescription>
-              <div className="mt-2">
+              <div className="col-start-2 mt-2">
                 <Button
                   variant="secondary"
                   size="sm"

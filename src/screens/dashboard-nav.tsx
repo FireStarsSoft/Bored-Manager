@@ -16,6 +16,7 @@ import { machineEndpoint, machineLabel } from '@/lib/machine-format'
 import { modulePageTab, type SidebarEntry } from '@/lib/module-registry'
 import { useReconnectSessionMachine } from '@/lib/session-reconnect'
 import { cn } from '@/lib/utils'
+import { sshFingerprint } from '@/lib/ssh-fingerprint'
 import { AddMachineDialog } from '@/components/add-machine-dialog'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -376,7 +377,7 @@ function MachineSwitcher({ collapsed }: { collapsed: boolean }): React.JSX.Eleme
                 {challenge.host}:{challenge.port}
               </div>
               <div className="mt-1 break-all font-mono text-xs">
-                SHA256:{challenge.fingerprint}
+                {sshFingerprint(challenge.fingerprint)}
               </div>
             </>
           )

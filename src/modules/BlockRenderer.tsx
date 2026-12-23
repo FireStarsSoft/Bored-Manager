@@ -1,8 +1,10 @@
 import * as React from 'react'
+import type { LucideIcon } from 'lucide-react'
 import type { Block, PageSpec, WidgetSpec } from '@shared/module-ui'
 import { DragHandle } from '@/components/SectionCard'
 import { IntervalBadge } from '@/components/IntervalBadge'
 import { WindowPicker, useHistoryWindow, useOverviewWindow } from '@/components/WindowPicker'
+import { moduleIcon, useModuleManifest } from '@/lib/module-registry'
 import { useApp } from '@/state/store'
 import { SectionBlockView } from './blocks/SectionBlock'
 import { SubnavBlockView } from './blocks/SubnavBlock'
@@ -44,6 +46,12 @@ export interface BlockCtx {
   compact: boolean
   /** The open row, for blocks rendered inside a table's `rowDetail` drawer - a `path`/arg of `"$row.<key>"` reads from it. */
   scope?: unknown
+  /**
+   * Set where an Overview card's drag handle and interval label float: the
+   * first section leaves room for the handle, shows this icon like the app's
+   * own cards, and takes the label into its header row.
+   */
+  card?: { icon: LucideIcon; fast?: string }
 }
 
 function BlockView({ block, ctx }: { block: Block; ctx: BlockCtx }): React.JSX.Element | null {
@@ -184,11 +192,14 @@ function pageHasChart(blocks: Block[]): boolean {
 }
 
 export function BlockList({ blocks, ctx }: { blocks: Block[]; ctx: BlockCtx }): React.JSX.Element {
+  // Only the first section is under the card's drag handle.
+  const firstSection = ctx.card ? blocks.findIndex((block) => block.type === 'section') : -1
+  const below = firstSection < 0 ? ctx : { ...ctx, card: undefined }
   return (
     <>
       {blocks.map((block, i) => (
         <ModuleErrorBoundary key={blockKey(block, i)} what="This block">
-          <BlockView block={block} ctx={ctx} />
+          <BlockView block={block} ctx={firstSection >= 0 && i > firstSection ? below : ctx} />
         </ModuleErrorBoundary>
       ))}
     </>
@@ -246,28 +257,36 @@ export function ModuleWidget({
   const fastKey = useApp(
     (s) => s.modules.find((m) => m.manifest.id === moduleId)?.manifest.fastInterval
   )
+  const icon = moduleIcon(useModuleManifest(moduleId))
   const ctx: BlockCtx = {
     moduleId,
     machineId,
     visible,
     windowSec: spec.window ?? overviewWindow,
-    compact: true
+    compact: true,
+    card: { icon, fast: fastKey }
   }
   return (
-    <div className="relative">
+    <div className="group/module-card relative">
       {/*
        * The Overview grid can only drag a card by an element matching
        * `.tm-drag-handle` (OverviewGrid's `dragConfig.handle`); no block knows
        * it might end up as a widget's root, so none of them render one. Added
-       * once here instead, floated over whatever the spec's own blocks draw.
+       * once here instead, floated over whatever the spec's own blocks draw;
+       * `card` tells the first section to leave room for it.
        * It stays outside the boundary below so a card that failed can still be
        * dragged out of the way.
        */}
-      <div className="absolute left-2 top-2 z-10">
+      <div className="absolute left-3 top-2 z-10">
         <DragHandle />
       </div>
       {fastKey && (
-        <div className="absolute right-2 top-2 z-10">
+        // Hidden once a section header has taken the label in: floating, it
+        // would cover that header's refresh button.
+        <div
+          data-floating-interval
+          className="absolute right-2 top-2 z-10 group-has-[[data-card-interval]]/module-card:hidden"
+        >
           <IntervalBadge fast={fastKey} />
         </div>
       )}

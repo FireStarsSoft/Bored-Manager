@@ -10,6 +10,12 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isTransportNoise, RpcClientError, WS_UNAUTHORIZED, WsClient } from '@/lib/ws-client'
+import { createWsApi } from '@/lib/ws-api'
+import {
+  validateHistoryQuery,
+  validatePackageAction,
+  validateTerminalCreate
+} from '../../../server/rpc-validation'
 
 class FakeSocket {
   static readonly opened: FakeSocket[] = []
@@ -135,6 +141,65 @@ describe('WsClient session handover', () => {
     await Promise.all([first, second])
 
     expect(opened(1).sent).toEqual([])
+  })
+})
+
+describe('WsClient optional arguments', () => {
+  const lastArgs = (socket: FakeSocket): unknown[] =>
+    (socket.frames().at(-1) as { args: unknown[] }).args
+
+  // JSON has no undefined: inside an array it is written as null, which the
+  // server reads as a value somebody sent. Checked on the frame itself and
+  // against the server's own validators, because each half is right alone.
+  it('leaves an omitted trailing argument out of the frame', async () => {
+    const { client, socket } = await connected()
+    void client.invoke('a:call', 'one', undefined, undefined).catch(() => {})
+    expect(lastArgs(socket)).toEqual(['one'])
+    client.send('a:send', 'one', undefined)
+    expect(lastArgs(socket)).toEqual(['one'])
+    void client.invoke('a:call', undefined).catch(() => {})
+    expect(lastArgs(socket)).toEqual([])
+  })
+
+  it('keeps null, falsy values and the position of a gap', async () => {
+    const { client, socket } = await connected()
+    client.send('ui:activeMachine', null)
+    expect(lastArgs(socket)).toEqual([null])
+    void client.invoke('a:call', undefined, 0, '', false).catch(() => {})
+    expect(lastArgs(socket)).toEqual([null, 0, '', false])
+  })
+
+  it('sends calls without their optional value in a form the server accepts', async () => {
+    const { client, socket } = await connected()
+    const api = createWsApi(client)
+
+    void api.terminals.create('m1', 'shell', 100, 30).catch(() => {})
+    const [, preset, cols, rows, command] = lastArgs(socket)
+    expect(validateTerminalCreate(preset, cols, rows, command)).toEqual(['shell', 100, 30, undefined])
+
+    void api.packages.action('m1', 'upgradeAll').catch(() => {})
+    const [, action, pkg] = lastArgs(socket)
+    expect(validatePackageAction(action, pkg)).toEqual(['upgradeAll', undefined])
+
+    void api.history.query('m1', 'system', 60).catch(() => {})
+    const [, stream, windowSec, maxPoints] = lastArgs(socket)
+    expect(validateHistoryQuery(stream, windowSec, maxPoints)[3]).toBe(600)
+
+    // server/ipc.ts takes the saved connection as it is only when this is absent.
+    void api.connection.reconnect('saved-1').catch(() => {})
+    expect(lastArgs(socket)).toEqual(['saved-1'])
+  })
+})
+
+describe('WsClient signing out', () => {
+  it('fails a call in flight as signed out, which nobody needs a toast for', async () => {
+    const { client } = await connected()
+    const failed = client.invoke('term:create').catch((err: unknown) => err)
+    client.disconnect()
+
+    const err = await failed
+    expect(err).toBeInstanceOf(RpcClientError)
+    expect(isTransportNoise(err, client.state)).toBe(true)
   })
 })
 

@@ -4,11 +4,9 @@ How Bored Manager is put together, and why. For the module system specifically, 
 
 ## The idea
 
-The app reimplements nothing. Everything it shows comes from tools that are already on the target machine (`/proc`, `ps`, `ss`, `ip`, `lsblk`, `df`, `dpkg`/`apt`, `nvidia-smi`, `docker`, `sensors`), read through a single executor that is either a local shell or an SSH session. The app's job is to batch those reads, diff the counters, and draw the result.
+The app batches reads from existing target tools (`/proc`, `ps`, `ss`, `ip`, `lsblk`, `df`, `dpkg`/`apt`, `nvidia-smi`, `docker`, `sensors`), diffs counters and draws the results. One executor interface has local-shell and SSH implementations; both use the same code path.
 
-That is why "local machine" and "over SSH" are the same code path: one interface, two implementations.
-
-The **server** runs on Linux. Every browser on the network talks to that one process and shares its pool of connected targets. Each target has an independent executor, collectors, module runtimes, history buffer, package service and terminal set. A browser chooses its own active machine, so clients can view different targets concurrently. Adding or disconnecting a target affects the shared pool; changing the active target does not affect another browser.
+The Linux **server** serves every browser through one shared target pool. Each target has independent executors, collectors, module runtimes, history buffers, package services and terminals. Browsers choose active targets independently; adding or disconnecting a target changes the shared pool.
 
 ## Process layout
 
@@ -102,7 +100,7 @@ A restart is the case the client is built around, and it is a noisy one: every i
 
 Handovers are the other case. A socket only ever answers for itself (`this.socket !== socket` guards its own handlers, and `disconnect()` detaches them before closing), because closing one connection and opening the next happen in the same turn while the first one's close event arrives after both - and a second `connect()` is handed the waiter the first is already holding rather than replacing it. Switching the login on is the same handover deliberately: the server closes the caller's socket with 4401 the moment the setting lands, so the store's `reauthPending` flag marks that close as one this browser asked for, and `adoptSession()` brings up the socket that replaces it instead of `requireLogin()` tearing the page down.
 
-Inbound frames are capped at 2 MiB (`RPC_LIMITS.maxPayload`) so a `file` form field can send a 1 MiB text list. Outbound results and the per-socket queue are capped at 8 MiB so a visibility-gated thousand-row table can return in one reply. Those limits live in `server/rpc.ts`.
+Inbound frames and the per-socket queue are capped at 16 MiB (`RPC_LIMITS.maxPayload` and `maxQueuedBytes`). That leaves room for a checked form whose `file` field allows a 4 MiB text bundle (`maxKb: 4096`; the default is 1 MiB) together with a populated paste fallback, including JSON escaping of line breaks. The app sets no ceiling on `maxKb`, so a module must still validate the size itself before processing the text. Outbound results retain an 8 MiB per-message cap so a visibility-gated thousand-row table can return in one reply. Queue length and request rate remain bounded separately. Those limits live in `server/rpc.ts`.
 
 When auth is on, an expired session closes the socket with code **4401** - including at the upgrade itself, which completes the handshake purely so it can close with that code: a browser is told nothing about a handshake that never completed, so a raw 401 there is indistinguishable from a dropped cable and the page reconnects for ever. The reason follows the session cookie (`session expired` when one was presented, `login required` when there was none), because once the record is gone the username is null either way. HTTP 401 is the matching status on `/api/*`.
 
@@ -275,6 +273,12 @@ The renderer never executes module code. `src/modules/BlockRenderer.tsx` walks t
 | `invoke` | `module:<id>:invoke:<method>`, re-polled while the block is visible if `intervalKey` is set |
 | `history` | downsampled points from `data/metrics/`, with the module's `liveEvent` stream appended live between refetches |
 | `core` | the app's own `system`, `top`, or `services` snapshot |
+
+Paged tables and dynamic selects use an invoke source with `paged: true`.
+`src/modules/paged-source.ts` appends a `PageQuery`, validates the `DataPage`
+reply and handles visibility, polling, query changes and stale/error state.
+Filtering and sorting happen in the module method; the renderer does not fetch
+the entire dataset first. See the [SDK contract](MODULE-RULESET.md#datasource).
 
 Two of the block shapes are the app's rather than the spec's, and a module only names which one it wants. A `subnav` item that carries `items` instead of `blocks` is a **group**: it expands in the rail the way the sidebar expands a module into its pages, one level deep, and selection stays a leaf id throughout - the pane, the `initial` and the fallback all read the flattened leaf list, so a rail whose first entry is a group still opens on something. And `table`/`statusCards` take `detailView: "modal"` to open a clicked row nearly full-screen over a dimmed page instead of in the right-hand drawer, for a detail that is a page in its own right. Neither lets a spec reach the width, the scrim or the timing: the same division that keeps `attention` the app's to draw.
 

@@ -109,8 +109,10 @@ export class PrivateUploadStaging {
         fileSize: maxBytes,
         files: 1,
         fields: 0,
-        // Busboy counts the closing boundary when deciding to emit partsLimit,
-        // so two is the strict setting that permits exactly one file part.
+        // `files` and `fields` hold the form to one file. Busboy counts the
+        // closing boundary as a part, so two is the lowest value that works with
+        // every multer in range. From 2.4.0 multer also lets one part without a
+        // Content-Disposition header through; it is ignored.
         parts: 2,
         fieldNameSize: 32,
         headerPairs: 64

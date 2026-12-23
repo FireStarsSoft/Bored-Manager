@@ -67,18 +67,11 @@ Checked by `manifestProblems()` in `shared/modules.ts`. `apiVersion` must be **2
 | `storage.secrets.maxEntries` | number | yes | How many credentials this module keeps. Default **32** (what a manifest with no `storage.secrets` is granted), ceiling **256**. |
 | `storage.secrets.maxValueKB` | number | no | Longest single value. Default **4**, which is also the ceiling — long enough for a certificate body and short enough that this cannot become general storage. |
 
-A request over a ceiling is **clamped, not refused**: a module that asks for a
-gigabyte of config is not malicious, it is optimistic, and making it
-uninstallable over a number somebody guessed would be the worse trade. It is
-told what it actually got through `ctx.storageGrant()`, where `clampedBy` says
-the ceiling did the cutting — so a module can say so in its own UI instead of
-believing it has room it does not have. What *is* refused is a block that cannot
-be read at all: a set with no id, two sets sharing one, a history stream
-belonging to another module.
+Requests above a storage ceiling are **clamped, not refused**. Read the granted limits and `clampedBy` through `ctx.storageGrant()`. Malformed declarations (missing or duplicate record-set ids, another module's history stream) are refused.
 
-Secrets are budgeted by **count**, not by bytes, unlike everything else in the block. The number worth stating in a manifest is how many credentials a module keeps, which a reader can weigh before installing; a byte budget would say nothing useful and would invite the encrypted store to be used as a second config file. A manifest with no `storage.secrets` still gets the default store rather than none, so a first `secretSet` does not fail on a field its author never wrote — declaring one is how you ask for more, and how a user sees before installing that your module intends to hold credentials at all.
+Secrets use an entry count and per-value limit, with the default store available even when `storage.secrets` is omitted. Declare the field to request more entries and tell users that the module stores credentials.
 
-Ids the app uses for itself and will not accept: `overview`, `packages`, `terminals`, `settings`, `core`, `app`, `module`, `modules`, `system`, `top`, `services`, `metrics`. The last four are about history: `system`, `top` and `services` are the streams the app fills itself, and the id doubles as a stream name — a module called `top` would append to the Overview's own history just by doing what every module does — while `metrics` is the folder those files live in (`data/metrics/`).
+Reserved ids: `overview`, `packages`, `terminals`, `settings`, `core`, `app`, `module`, `modules`, `system`, `top`, `services`, `metrics`. These protect core pages, history streams and `data/metrics/`.
 
 ### Icon whitelist
 
@@ -97,18 +90,29 @@ import type { ModuleActivate } from '@shared/modules'
 import { splitSections } from '@shared/shell'
 
 const activate: ModuleActivate = (ctx) => {
+  let latest: { t: number; seconds: number; uptimeLabel: string } | null = null
+  let history: { t: number; uptime: number }[] = []
+  let stopped = false
   const poller = ctx.createPoller('sample', async () => {
     if (!ctx.connected) return
     const res = await ctx.exec(`echo '===UP==='; cat /proc/uptime`, { timeoutMs: 10000 })
+    if (stopped) return
     if (res.code !== 0 && !res.stdout) return
     const sections = splitSections(res.stdout)
-    const seconds = parseFloat((sections.get('UP') ?? '0').trim().split(/\s+/)[0]) || 0
-    ctx.emit('snapshot', { t: Date.now(), seconds, uptimeLabel: `${Math.floor(seconds / 3600)}h` })
-    ctx.emit('series', { t: Date.now(), uptime: seconds / 3600 })
-    ctx.addHistory({ t: Date.now(), uptime: Math.round(seconds) })
+    const seconds = Number.parseFloat((sections.get('UP') ?? '').trim().split(/\s+/)[0])
+    if (!Number.isFinite(seconds)) return // an unread probe is not zero uptime
+    latest = { t: Date.now(), seconds, uptimeLabel: `${Math.floor(seconds / 3600)}h` }
+    const point = { t: latest.t, uptime: seconds / 3600 }
+    history = [...history, point].filter(p => p.t >= point.t - 300000)
+    ctx.emit('snapshot', latest)
+    ctx.emit('series', point)
+    ctx.addHistory({ t: point.t, uptime: Math.round(seconds) })
   })
 
-  ctx.handle('reboot', () => ctx.execSudo('systemctl reboot'))
+  ctx.handle('reboot', async () => {
+    const result = await ctx.execSudo('systemctl reboot', { timeoutMs: 10000 })
+    return result.code === 0 ? { ok: true } : { ok: false, error: result.stderr || 'Reboot failed' }
+  })
 
   return {
     applyPollers() {
@@ -117,12 +121,14 @@ const activate: ModuleActivate = (ctx) => {
       else poller.stop()
     },
     reset() {
-      /* drop per-session state: rate baselines, session totals, caches */
+      latest = null
+      history = []
     },
     snapshots() {
       return { snapshot: latest, series: history }
     },
     dispose() {
+      stopped = true
       poller.stop()
     }
   }
@@ -155,9 +161,9 @@ The worked original of this is [examples/hello/main/index.ts](examples/hello/mai
 | `emit(event, payload)` | Push data to the renderer under this event name (must match a declared stream if a block will `kind: "stream"` it; a `log` block's event does not have to be declared). Who it reaches, and whether it can be overtaken, depend on the kind — see [How an emit is delivered](#how-an-emit-is-delivered). |
 | `handle(method, fn)` | Answer a call from a block. `method` **must** be in `manifest.methods` — registering anything else throws and the module fails to activate. |
 | `addHistory(point, stream?)` | Append a reduced sample `{ t, ...numbers }` to this module's metrics stream on disk. Default stream name = the module id; an explicit one must be `<id>` or `<id>-<name>`, and anything else throws. |
-| `configGet()` / `configSet(value)` | This module's own settings, one JSON document, shared by every target machine. `configGet()` is `null` until something is written. Stored in `data/user-settings/module-config/<id>.json`, which an app update carries over — so a rule the user changed survives reinstalling the module. Over 512 KB throws. |
+| `configGet()` / `configSet(value)` | This module's own settings, one JSON document, shared by every target machine. `configGet()` is `null` until something is written. Stored in `data/user-settings/module-config/<id>.json`, retained across updates. Writes over the granted `storage.config.maxKB` (default 512 KB, at most 4096 KB) throw. Uninstall removes the document. |
 | `onConfigChange(cb)` | Called with the new value whenever `configSet` runs — including from another connected machine's instance of this module, since a shared document is exactly the case where "another instance" is not hypothetical. Returns an unsubscribe function. |
-| `hostDataGet()` / `hostDataSet(value)` | What this module remembers about the machine **currently connected** — tags it invented, job history, saved forms. `hostDataGet()` is `null` while disconnected and `hostDataSet` does nothing then, so both callers have to cope with "no host". Stored in `data/module-data/<id>/<hostKey>.json`, keyed the same way the metrics history is. Same 512 KB cap. |
+| `hostDataGet()` / `hostDataSet(value)` | What this module remembers about the machine **currently connected** — tags, job history or saved forms. `hostDataGet()` is `null` while disconnected and `hostDataSet` does nothing then. Stored in `data/module-data/<id>/<hostKey>.json`, keyed like metrics history. Writes over the granted `storage.hostData.maxKB` (default 512 KB, at most 4096 KB, per machine) throw. |
 | `hostKey` | Which machine those two are pointed at, or `null` while disconnected. |
 | `recordAppend(setId, rows)` | Append dated rows to one of the sets declared in `storage.records`. Each row needs a numeric `t` in **epoch milliseconds** and may carry a `key` grouping it (a machine, an agent, a device). This is the store for anything that has to outlive the metrics window: `addHistory` is swept at `retentionHours`, which tops out at 48. Rejects on an undeclared set, a batch over 10 000 rows, a timestamp more than an hour in the future, and a full set declared `overflow: "refuse"`. |
 | `recordQuery(setId, query?)` | Read rows back. `{ from, to, key, order, limit, cursor }`; oldest first unless `order: "desc"`, at most 5000 a page, `next` carries the cursor for the following one. |
@@ -174,9 +180,8 @@ The worked original of this is [examples/hello/main/index.ts](examples/hello/mai
 
 ### How an emit is delivered
 
-Every `ctx.emit` is a WebSocket frame per browser, and a module has no idea how
-many browsers there are or what each is looking at. The app applies these
-rules so that it does not have to:
+The app routes each `ctx.emit` WebSocket frame per browser; modules need not
+track browser counts or visible surfaces:
 
 | The event | Queued | Sent to |
 |---|---|---|
@@ -184,38 +189,15 @@ rules so that it does not have to:
 | A declared `series` stream | Every sample, in order | Every browser viewing this machine, always |
 | Anything else (a `log` block's event) | Every frame, in order | Every browser viewing this machine, always |
 
-With a login required, "viewing this machine" is also "allowed to": a machine
-belongs to the account that connected it, and nothing a module emits about it
-reaches another account, whatever that browser says it is looking at. A module
-does not have to do anything for this — it happens at the send.
+When login is required, machines belong to the account that connected them.
+The app enforces this at send time: module events never reach another account,
+regardless of the machine that browser claims to be viewing.
 
-Coalescing is safe for `latest` precisely because the renderer keeps one value
-for it: a snapshot sitting behind a newer one is data nothing will ever read.
-A `series` sample and a log line are each their own piece of data, so neither
-is ever dropped — and for the same reason neither is ever withheld: a browser's
-chart ring is filled only by the samples that reached it, and nothing re-sends
-them when it opens the page. A sample also weighs tens of bytes against a
-snapshot's half megabyte, so there would be nothing to gain. This is what stops a large snapshot on a fast interval — a
-listing of every socket on a busy host, say — from filling a slow browser's
-outbound queue until the server disconnects it.
+Coalescing `latest` preserves the newest snapshot. Series samples and log lines must all reach the browser in order: its chart ring is filled by delivery and is not replayed when a page opens.
 
-"Tab-gated" means this module asked about at least one `detailMode(key)` and
-every answer was `'tab'`: its collectors stop when none of its own surfaces is
-open (a module that never asks is not gated, and neither is one where any
-answer was `'always'`), so a browser parked on another tab is not missing
-anything it would otherwise have. Ask for the mode from `applyPollers()` —
-that is how the app learns it, and it re-asks on every settings change. A
-browser that has gone away — hidden long enough to say so — counts as showing
-nothing, which is the point: a dashboard behind another window, kept fed only
-because somebody else has the page in front of them, is the case worth not
-sending half a megabyte a second to. A module that collects regardless keeps
-pushing to every browser on the machine, so its ring is already full when one
-of its pages is opened.
+A module is **tab-gated** when it queries at least one `detailMode(key)` and every result is `'tab'`. Query from `applyPollers()` so the app learns the mode again on settings changes. A module that never queries, or has any `'always'` mode, sends to every browser viewing the machine. A browser hidden long enough to report itself inactive shows no surfaces.
 
-Nothing is lost either way: the only thing withheld is the `latest` snapshot,
-and when a browser opens one of that module's pages or widgets the app hands it
-exactly those, straight away — so work that is not the collector's, a job
-finishing while its page was closed, is on screen the moment the page is.
+Only a tab-gated module's `latest` snapshots are withheld from browsers not showing its pages or widgets. Opening a surface immediately supplies those snapshots, including work completed while it was closed.
 
 `ctx` is **revoked** when the module stops — switched off, reloaded, uninstalled, or on a clean close. A stray `setTimeout` or an unresolved promise holding a reference to it therefore cannot keep running commands, and cannot write back the config file that uninstalling just deleted. `dispose()` runs *before* the revocation, so it is the one place you can still use `ctx` to shut something down politely.
 
@@ -230,32 +212,15 @@ What revocation looks like depends on the member, because "stop touching the mac
 | `storageGrant` | keeps answering with the grant this module was given |
 | `onConfigChange` | registers nothing and returns a no-op unsubscribe |
 
-The first two throw because a module has to be able to tell that its command did not run — a silent success would read as "the machine answered nothing". The record store rejects for the same reason from a different angle: a collector advances a cursor on the strength of a successful append, so an append that quietly did nothing would move that cursor past rows nothing kept, and the gap would never be noticed. The secret store is in that tier rather than the quiet one for the third version of the same argument: a module told its credential was saved stops asking the user for it, and a `secretGet` that answered `null` after revocation would be indistinguishable from one that was never set — so a form would report success over a write that never happened, or a probe would authenticate with nothing. `storageGrant` is the exception among them because reading a number that is no longer being spent against cannot hurt. The rest are quiet because their whole purpose under revocation is *not writing*, which doing nothing satisfies; and unlike a throw, doing nothing cannot escape a detached promise. The app logs the first such call against the module either way, so a leak is visible rather than silent.
+Rejected operations must remain distinguishable from successful commands, saved records and saved credentials. Quiet operations avoid writes without leaking exceptions from detached promises. The app logs the first quiet post-stop call against the module; rejections and throws are not logged. `storageGrant` remains readable because reading it writes nothing.
 
-Neither store is a cache. Read them into memory once and write when something changes; a `hostDataSet` per poll tick will write a file per second.
+Read stores into memory once and write on changes, never on every poll tick. `hostData` is private to this machine's instance; `config` is shared by all instances and may be hand-edited. Read `configGet()` fresh by default. If caching is necessary, use `onConfigChange` to replace the cache after other instances write; this does not cover hand edits made while nothing was listening.
 
-`hostData` is safe to read once and hold: it is keyed by the machine this instance is connected to, and nothing else writes it. `config` is not - it is the **one** document shared by every connected machine's instance of this module, and a user is free to hand-edit its file too, so a copy of it held in memory can go stale without this instance doing anything at all. The simplest correct thing is what the shipped modules do: call `configGet()` fresh wherever it is needed, the same as `readModuleConfig` already does under the hood, rather than caching it. A module with a `config` expensive enough to justify caching can instead subscribe to `onConfigChange` and replace its copy when it fires - which covers a write from another instance, but not one made by hand while nothing was listening, so a plain fresh read is the safer default.
-
-Anything a module remembers about a machine belongs in `hostData`, not on the machine. Writing on the target needs somewhere writable there plus, half the time, sudo — and the data is the app's bookkeeping, not the machine's.
+Keep app bookkeeping about a machine in `hostData`, rather than writing it onto the target.
 
 ### Where per-machine state goes
 
-`activate(ctx)` is called once per connected machine, so a module watching three
-machines has three instances — but they come from **one** evaluation of your
-bundle. The app imports `main/index.ts` once per build and calls it again per
-machine, rather than loading a private copy of the code for each connection
-(which is memory nothing can ever free, growing with every reconnect).
-
-What follows from that:
-
-- Anything per machine lives in `activate`'s closure, or on the object it
-  returns. That is where the shipped modules keep their caches, rate baselines
-  and job lists, and it is per instance by construction.
-- Anything at module scope — a top-level `let`, a `Map` built at import time —
-  is shared by every machine's instance, and survives switching the module off
-  and on again. Constants are fine there; state is not.
-- `dispose()` is what ends an instance. It does not unload the module, so
-  nothing at module scope is reset by it.
+`activate(ctx)` creates one instance per connected machine from **one bundle evaluation per build**. Keep caches, rate baselines and jobs inside its closure or returned object. Top-level mutable state is shared across machines and survives disable/enable; only constants belong there. `dispose()` ends an instance without unloading or resetting module scope.
 
 ### What the returned instance means
 
@@ -269,7 +234,7 @@ What follows from that:
 | `slowTargets()` / `refreshSlow(target)` | When the user presses a refresh button on a slow section this module owns (`section.slowTarget`). Targets are a flat namespace shared with the app's own sections: if two running modules claim the same one, the first still answers and the clash is logged. Name yours after the module unless you mean the app's. |
 | `dispose()` | When the module is switched off, reloaded, and on a clean close. Stop every poller, kill every stream. |
 
-Anything `dispose()` misses, the app takes back: it stops every poller `createPoller` handed out and kills every command `stream` started, and logs how many it had to. Write `dispose()` as if that backstop were not there — it exists so a module that throws on the way out cannot leave a timer polling a machine the user disconnected from, not to save you the line.
+The app force-stops any pollers and streams `dispose()` missed and logs the count. Still stop them explicitly: this backstop handles faulty cleanup.
 
 **Work that outlives `dispose()` is yours to stop.** A job fanning out over SSH, a `docker pull`, a manual `df` — any of them can still be waiting when the user disables the module, reloads it, or the machine disconnects. Two rules follow:
 
@@ -320,7 +285,7 @@ The renderer half **has no imports**. It is JSON.
 
 ## The boundary around a module
 
-The import rules above are the compile-time half. This is the runtime half: what a module can reach while it is running, and what the app takes back when it stops. Everything in the first table is checked by the app, not left to the module — a module that crosses one of these lines gets an exception or fails to activate, rather than quietly affecting somebody else.
+The app enforces these runtime boundaries with exceptions or activation failure:
 
 | Boundary | How it is enforced |
 |---|---|
@@ -332,7 +297,7 @@ The import rules above are the compile-time half. This is the runtime half: what
 | Its own secrets | `secretGet/Set/Delete/List` are bound to `<id>`; there is no call that names another module's store. One document at `data/module-data/<id>/secrets/store.json`, in the same folder as the rest, so the install transaction already snapshots, rolls back and deletes it. Uninstalling takes it; the per-module **Clear** in Settings → Data & storage deliberately does not, because that button is one confirm away and is about rows a module accumulated, not about making somebody re-enter forty passwords. |
 | Its own folder | The installer compiles with a resolver that refuses anything outside the module folder and `shared/`. Nothing writes outside `modules/<id>/`, and a path that tries to escape it is refused rather than normalised. |
 | Its pollers and streams | Handed out by `ctx`, tracked by the app, force-stopped when the module deactivates. |
-| Its lifetime | `ctx` is revoked on deactivate; every member throws afterwards. |
+| Its lifetime | `ctx` is revoked on deactivate; members reject, throw or become inert as listed in [How an emit is delivered](#how-an-emit-is-delivered). |
 | Its rendering | Every block, every page and every Overview card is wrapped in an error boundary, so a throw shows an inline message where that block was instead of blanking the app. |
 
 Three things are **shared on purpose**, and a module has to behave rather than be stopped:
@@ -362,7 +327,7 @@ A page or widget that fails one of these checks is dropped from `modules:specs`'
 
 A dot-path into the resolved value (`"mem.used"`, `"gpus.0.temp"`). Arrays are indexable. Applied by the binding resolver. Omit it when the source already *is* the value (a chart series, a table array).
 
-A detail opens in a right-hand drawer by default, which is the right size for an inspect panel of a dozen labelled values. `"detailView": "modal"` opens it as a near-fullscreen dialog over a dimmed page instead, for a detail that is a page in its own right — a rail of its own, a member table and several forms — which a drawer's width turns into a column of wrapped headings. A spec picks between those two shapes and nothing else: the width, the scrim and the animation belong to the app, the same way the appearance of `attention` does.
+Details default to a right-hand drawer. Set `"detailView": "modal"` for a near-fullscreen dialog when the detail contains a full page of tables and forms. The app controls its width, backdrop and animation.
 
 Inside `rowDetail` (and anywhere a table has opened a row), a path or arg starting with `$row.` reads from **that row**, not from the source:
 
@@ -388,6 +353,42 @@ Every block that shows data has a `source`. Four kinds:
 | `history` | Downsampled points from `data/metrics/` | `stream` is one of **your own** (`<id>`, `<id>-<name>`) or one of the app's (`system`, `top`, `services`). Another module's is an installer error — it can be uninstalled, and a chart of something the user removed is not a dependency worth having. `keys` names the numeric fields the resolved points are projected down to. A module's own history has no live buffer of its own, so it queries the server at every window; `liveEvent` names the `series` stream (defaulting to your one declared `series` stream, if you have exactly one) that appends live samples between refetches — the app's own `system`/`top`/`services` streams need no `liveEvent`, they already have a live buffer. |
 | `core` | The app's own snapshot | `stream` must be `"system"`, `"top"`, or `"services"`. |
 
+For a large table or dynamic select, an invoke source can set `"paged": true`.
+The app appends a `PageQuery` **after** the source's resolved `args`:
+
+```ts
+interface PageQuery {
+  offset: number
+  limit: number
+  filter: string
+  sort: string // key ascending, -key descending, or empty for the default
+}
+
+interface DataPage<Row> {
+  rows: Row[]
+  total: number | null
+  matching: number | null
+  capped: boolean
+  read: boolean
+  auditing: { done: number; total: number } | null
+  sort?: string
+}
+```
+
+Import these types from `@shared/module-ui`. Return the page itself, without a
+`source.path`. Counts and rows must describe the same query: `total` is the full
+population, `matching` is its filtered count, and `null` means unknown. Set
+`read: false` until the query has been read, and expose an ongoing audit through
+`auditing`. `capped: true` enables the next-page control; set it while another
+page is available. Never return more than `query.limit` rows. Malformed replies
+are errors, rather than successful empty pages.
+
+Filtering is debounced by 250 ms. Superseded results are ignored, polling stops
+when hidden, and a refresh error retains the last page for the same query with
+a stale-data message. Changing machine, method, arguments or query hides the
+old query's rows. Existing non-paged sources continue to return their original
+arrays or values.
+
 ### `ValueFormat`
 
 How a raw value is printed. Maps 1–1 to the helpers in `src/lib/utils.ts`.
@@ -408,7 +409,7 @@ How a raw value is printed. Maps 1–1 to the helpers in `src/lib/utils.ts`.
 
 If you need a duration from **elapsed seconds** (uptime), format it in `main/` and send a string with `"format": "text"`. That is what hello does (`uptimeLabel`).
 
-**Never pre-format a timestamp yourself.** `time`/`datetime` (like `duration`) render in the *browser's* own locale/timezone; a module that calls `new Date(x).toLocaleString()` and sends the result as `"format": "text"` instead bakes in whatever locale/timezone the machine running the server happens to be set to, which is not necessarily the one the person looking at it is in. Send the raw epoch ms and let one of these two format it. The one exception is an ISO 8601 string (`new Date().toISOString()`), which is timezone-neutral and fine to send as plain text.
+Send raw epoch milliseconds with `time`, `datetime` or `duration` so the browser uses its own locale/timezone. Server-side `toLocaleString()` fixes the display to the server's settings. ISO 8601 strings (`new Date().toISOString()`) are timezone-neutral and may be sent as text.
 
 ### `ActionSpec`
 
@@ -447,12 +448,7 @@ Not a block type — a clause four of them share, listed first because the rule 
 
 Exactly a [`conditional`](#conditional)'s `when`, down to being checked by the same validator: `exists` is not `null`/`undefined`, `eq` is `===`, `gt` is a numeric `>`. The difference is what it is for — `when` is required and decides *whether* a block renders, while `attention` is an optional extra on a block that renders perfectly well without one.
 
-**A spec says when; the app says what that looks like.** A module never picks a colour, a timing or an animation here, and there is no field to put one in. That is not something left half-finished — it is the point. A module that could choose its own would be competing with every other installed module for the same reader, and the loudest would win rather than the most important.
-
-Two rules follow from it, and they are yours to keep:
-
-- **Attention on everything is attention on nothing.** Use it for the few things that are genuinely urgent, not for everything already coloured `bad`. Cards sort worst-first and a meter past its threshold is already red; a page where every block asks has told the reader nothing about where to look first.
-- **The movement is an enhancement, never the message.** A reader who has asked their system for less motion sees only the still form, because the app honours `prefers-reduced-motion`. Whatever the block says standing still therefore has to carry the whole meaning on its own — so point `attention` at something the block is *already* showing (a bad status, a value over its limit), never at a fact that appears nowhere else.
+The module declares urgency; the app controls colour, timing and animation. Use attention sparingly, for a fact the block already displays. Status colours and worst-first sorting already signal ordinary bad states. The still display must carry the complete message because the app honours `prefers-reduced-motion`.
 
 ### `section`
 
@@ -465,12 +461,6 @@ A card with an optional title, an optional slow-refresh control, and nested bloc
 | `slowTarget` | string | no — shows a refresh button wired to `metrics:refreshSlow` for this name; the module must implement `slowTargets` / `refreshSlow`. |
 | `slowAt` | DataSource | no — resolved and shown as the age label next to `slowTarget` (e.g. `{ "kind": "stream", "event": "storage", "path": "t" }`); without it the label just says "never". Ignored if `slowTarget` is absent. |
 | `blocks` | Block[] | yes |
-
-Minimal:
-
-```json
-{ "type": "section", "title": "Hello", "blocks": [] }
-```
 
 Full (hello's details page wraps a keyValue; disk filesystems adds a slow target and the timestamp of its last read):
 
@@ -506,21 +496,6 @@ An item is either a **leaf**, which carries `blocks`, or a **group**, which carr
 | `items[].blocks` | Block[] | on a leaf — a group declaring `blocks` is refused |
 | `items[].items` | leaf[] | on a group — 1–32 leaves, one level only |
 | `initial` | string | no — the **leaf** id selected on first render, at either level; defaults to the first leaf in document order. Naming a group is refused: it has nothing to show. |
-
-Minimal:
-
-```json
-{
-  "type": "subnav",
-  "items": [
-    {
-      "id": "overview",
-      "label": "Overview",
-      "blocks": [{ "type": "note", "lines": ["Choose an operation from this page."] }]
-    }
-  ]
-}
-```
 
 Full:
 
@@ -570,12 +545,6 @@ Static guidance or an operational warning. It has no data source.
 | `lines` | string[] | yes — 1–32 non-empty short paragraphs |
 | `tone` | `"info"` \| `"warning"` | no — default `"info"` |
 
-Minimal:
-
-```json
-{ "type": "note", "lines": ["Values are checked before they are applied."] }
-```
-
 Full:
 
 ```json
@@ -602,17 +571,6 @@ A labelled value, optionally with a sparkline.
 | `spark` | `{ source, key }` | no — `key` is the field inside each spark point |
 | `attention` | `{ source, path?, op, value? }` | no — see [Attention](#attention) |
 
-Minimal:
-
-```json
-{
-  "type": "stat",
-  "label": "Uptime",
-  "source": { "kind": "stream", "event": "snapshot", "path": "uptimeLabel" },
-  "format": "text"
-}
-```
-
 Full:
 
 ```json
@@ -637,17 +595,6 @@ A labelled bar. `max` defaults to **100**. The bar is `value / max`.
 | `format` | ValueFormat | no |
 | `max` | number | no |
 | `attention` | `{ source, path?, op, value? }` | no — see [Attention](#attention) |
-
-Minimal:
-
-```json
-{
-  "type": "meter",
-  "label": "CPU",
-  "source": { "kind": "core", "stream": "system", "path": "cpu.total" },
-  "format": "pct"
-}
-```
 
 Full:
 
@@ -678,17 +625,6 @@ A line, area or bar chart.
 | `format` | ValueFormat | no |
 | `stacked` | boolean | no — sums the series into bands, for `area` and `bar`. No effect on `line`: Recharts has nothing to stack a line into. |
 | `window` | number (seconds) | no — see widget fallbacks |
-
-Minimal (declared series):
-
-```json
-{
-  "type": "chart",
-  "kind": "area",
-  "source": { "kind": "stream", "event": "series" },
-  "series": [{ "key": "uptime", "label": "Uptime", "unit": "h" }]
-}
-```
 
 Inferred series (keys come from the data):
 
@@ -748,19 +684,6 @@ A donut (part-of-whole snapshot). Not a `chart` kind: those are time series of `
 
 Zero slices still appear in the legend (so a missing colour means "none of these"). A widget draws a compact donut; a page draws a larger one.
 
-Minimal:
-
-```json
-{
-  "type": "pie",
-  "source": { "kind": "stream", "event": "hosts", "path": "counts" },
-  "slices": [
-    { "key": "online", "label": "Normal", "status": "ok" },
-    { "key": "offline", "label": "Error", "status": "bad" }
-  ]
-}
-```
-
 Full (the Services module's Overview card):
 
 ```json
@@ -788,16 +711,6 @@ A fixed label/value list from one resolved object.
 | `source` | DataSource | yes |
 | `rows` | `{ key, label, format? }[]` | yes. `key` is a path into the object (`"health.status"` is fine). |
 
-Minimal:
-
-```json
-{
-  "type": "keyValue",
-  "source": { "kind": "stream", "event": "snapshot" },
-  "rows": [{ "key": "hostname", "label": "Hostname" }]
-}
-```
-
 Full (hello details):
 
 ```json
@@ -824,16 +737,6 @@ A short, unsorted, unfiltered list — lighter than `table`, for an Overview-siz
 | `limit` | number | no — truncates the **display**, not the data on disk |
 | `emptyText` | string | no |
 
-Minimal:
-
-```json
-{
-  "type": "list",
-  "source": { "kind": "stream", "event": "snapshot", "path": "processes" },
-  "columns": [{ "key": "name" }]
-}
-```
-
 Full:
 
 ```json
@@ -855,7 +758,7 @@ Sort, filter, optional group/tree, row actions, a detail drawer.
 
 | Prop | Type | Required |
 |---|---|---|
-| `source` | DataSource | yes — an array of row objects |
+| `source` | DataSource | yes — an array of row objects, or a paged invoke returning `DataPage` |
 | `columns` | `{ key, label, format?, align?, sortable?, aggregate? }[]` | yes, non-empty. `sortable` defaults to true. `aggregate: true` shows a group total. |
 | `rowKey` | string | no — field used as React key and to match the open drawer after a refresh. Defaults to the first column's key. Set it when that column is not unique. |
 | `sortDefault` | `{ key, dir: "asc" \| "desc" }` | no |
@@ -870,16 +773,17 @@ Sort, filter, optional group/tree, row actions, a detail drawer.
 
 A bulk action is called `method(selectedRowKeys[], ...args, promptValue?)` — **the array of keys comes first**, before the spec's own `args`. `argsFromRow` is **refused** on a bulk action, because there is no single row to read it from - accepting and dropping it would shift every later argument. The keys arrive in the type the rows carried: a table keyed by a numeric `pid` hands the module numbers, not strings. The header tick selects everything the current filter shows; a selection survives filtering and re-sorting but drops rows that have since gone away, so a bulk action can never name a container that no longer exists.
 
-Minimal:
+With `source.paged: true`, the method handles filtering and sorting; `filterKeys`
+does not apply and a non-empty `groupModes` is a spec error. The table offers pages of 50, 100 or 500 rows and
+shows total/matching counts, audit progress and read/error state. Bulk selection
+is limited to the current page and cleared when its query or machine changes.
 
 ```json
 {
   "type": "table",
-  "source": { "kind": "invoke", "method": "list", "intervalKey": "processes" },
-  "columns": [
-    { "key": "pid", "label": "PID" },
-    { "key": "args", "label": "Command" }
-  ]
+  "source": { "kind": "invoke", "method": "list", "paged": true, "intervalKey": "devices" },
+  "rowKey": "id",
+  "columns": [{ "key": "name", "label": "Name" }]
 }
 ```
 
@@ -959,20 +863,7 @@ A chip is plain text (`String(labelKey)`) unless its entry also has a `formatKey
 
 Cards sort worst-first (`bad`, `warn`, `unknown`, `ok`) and then by title, numerically when the title is an IPv4 address. Chips sort pinned-first, then by the same status order. Colours come from the theme tokens, so a `statusCards` block cannot pick its own — send a status, not a colour.
 
-`attentionKey` is the wall's version of the `attention` clause on the single-value blocks, and it is per **card** rather than per wall on purpose: a rack with one failed node should point at that node, not move forty cards at once. It is a sibling of `pinnedKey` in that it is a boolean your collector puts on the item — the module decides *which* card is urgent and the app decides what urgent looks like, including dropping the movement for a reader who has asked their system for reduced motion. Set it for the few that need somebody now, not for everything that is `bad`: the wall already sorts those to the front, and a wall where every card asks has said nothing about which one to open.
-
-Minimal:
-
-```json
-{
-  "type": "statusCards",
-  "source": { "kind": "stream", "event": "hosts", "path": "hosts" },
-  "rowKey": "id",
-  "titleKey": "ip",
-  "statusKey": "status",
-  "items": { "key": "services" }
-}
-```
+`attentionKey` marks individual urgent cards. It follows [Attention](#attention), including app-controlled appearance and reduced motion; avoid marking every bad card.
 
 Full (the Services module's wall):
 
@@ -1018,12 +909,6 @@ A live-tailed event. **Not** a declared stream — it does not have to be in `ma
 
 Keeps the last 2000 lines. Pause/resume is built in. A block with only `startMethod` (no `stopMethod`) has nothing to release, so it still calls straight into the module on mount/unmount exactly as before.
 
-Minimal:
-
-```json
-{ "type": "log", "event": "log" }
-```
-
 Full (Docker container drawer):
 
 ```json
@@ -1043,7 +928,9 @@ Opens an embedded PTY running a command built from the current scope. Placeholde
 | Prop | Type | Required |
 |---|---|---|
 | `label` | string | yes |
-| `commandTemplate` | string | yes |
+| `commandTemplate` | string | one of `commandTemplate` or `commandMethod` |
+| `commandMethod` | string | a declared method returning `{ command, problem? }`; use instead of `commandTemplate` |
+| `argsFromRow` | string[] | no — scope keys passed to `commandMethod` as positional args |
 
 The terminal is a **shared** server PTY (every browser watching it sees the same thing), same as the Terminals page.
 
@@ -1059,6 +946,15 @@ Minimal / full:
 
 A `http://` in the template is an installer **error** (no URLs in specs). Do not put a remote script URL here.
 
+Use `commandMethod` when a command needs server-side credentials. The app
+invokes it on the server and sends the result directly to the terminal pool;
+the browser does not compose it. The command is still typed into the shared
+PTY, so viewers see it echoed, and its first 24 characters become the terminal
+title. Stage secrets privately through
+`ctx` and return a command naming that private path, rather than embedding a
+password in a command line. A non-empty `problem` is shown instead of opening
+the terminal. Exactly one command source is allowed.
+
 ### `actions`
 
 A row of buttons.
@@ -1066,15 +962,6 @@ A row of buttons.
 | Prop | Type | Required |
 |---|---|---|
 | `actions` | ActionSpec[] | yes |
-
-Minimal:
-
-```json
-{
-  "type": "actions",
-  "actions": [{ "label": "Refresh", "method": "list" }]
-}
-```
 
 Full (hello details):
 
@@ -1110,7 +997,7 @@ Shared by `form` and `checkForm`. Every `key` is required and must be unique wit
 |---|---|
 | `input` | `"number"` \| `"text"` \| `"select"` \| `"checkbox"` \| `"password"` \| `"textarea"` \| `"file"` \| `"color"` |
 | `options` | `{ value, label }[]`, `select` only |
-| `optionsFrom` | A DataSource, `select` only — choices asked of the module instead of listed, so a form can offer what actually exists on the target. Must resolve to `{ value, label }[]`. Read **once**, when the block first becomes visible. |
+| `optionsFrom` | A DataSource, `select` only. Normally resolves to `{ value, label }[]`; an invoke with `paged: true` returns `DataPage<FormFieldOption>` and receives `PageQuery` after its ordinary args. |
 | `accept` | Browser file-picker filter, `file` only. Defaults to `.txt`. |
 | `maxKb` | Maximum file size in KiB, `file` only. Defaults to `1024`. |
 | `omitOnApply` | `checkForm` only. The full value is sent to the check, then an empty string is sent with the apply token. Use when the check freezes a large or sensitive value in its one-use token payload. |
@@ -1119,6 +1006,13 @@ Shared by `form` and `checkForm`. Every `key` is required and must be unique wit
 | `initial` | What the field starts as. |
 | `initialFromScope` | A scope key to start from (a table row's field), which wins over `initial`. |
 | `initialFrom` | A DataSource the field starts from - usually the module's own stream - so a form that edits a saved setting opens showing what is saved. Read **once**, from the first value the source produces; after that the field belongs to whoever is typing in it, so later ticks leave it alone. `initialFromScope` still wins over it. |
+
+Paged options load while the visible select is open. Search runs on the module
+method; previous/next controls retain counts, audit and read/error state. The
+selected value remains selected when it is outside the current options page.
+Static lists with more than 20 options also gain local search. Non-paged
+`optionsFrom` keeps the normal DataSource behavior: an invoke runs on visibility
+and may poll when `intervalKey` is set; streams follow their emitted values.
 
 A field the user left alone is sent as an **empty string**, whatever its `input` is - including `number`. `Number('')` is 0, and a module cannot tell that from a 0 somebody typed, so "leave it empty to keep what is there" is only implementable if empty stays empty. A `number` field that *was* filled in arrives as a number (and as `NaN` if the text was not numeric, which is worth rejecting). `checkbox` is always a boolean - it has no empty state, so a form that saves one always writes it; if that matters, say so in the field's `help` and have your check step report a change the user may not have meant. Everything else is a string. A `file` field reads the selected file as text in the browser and sends that text as the field value; it does not upload the file or send its filename. The picker shows the filename and size locally and rejects files over `maxKb`. A module using `omitOnApply` must issue its check token against the correspondingly blanked apply values, while retaining the checked content only in the token payload. `color` is a hex string with a swatch picker; **empty is meaningful** — a module is free to read that as "pick one for me", which is what the Container module's tags do. `password` only hides the typing; it travels on the same channel as everything else, so do not put one in something you then save to disk.
 
@@ -1267,16 +1161,6 @@ Shows one of two block lists depending on resolved data — the usual "tool miss
 
 `exists` — value is not `null`/`undefined`. `eq` — `===` against `value`. `gt` — numeric `>` against `value`.
 
-Minimal:
-
-```json
-{
-  "type": "conditional",
-  "when": { "source": { "kind": "stream", "event": "snapshot", "path": "available" }, "op": "eq", "value": true },
-  "blocks": [{ "type": "section", "title": "Ready", "blocks": [] }]
-}
-```
-
 Full (GPU widget):
 
 ```json
@@ -1329,7 +1213,7 @@ Each row is one line in the result panel. **Error** blocks the install; **warnin
 | `version` | info or **warning** | new = info; same version = warning (reinstall); older = warning (downgrade) |
 | `default` | warning | overwrites a module that shipped with the app (`modules.lock.json`) |
 | `docs` | warning | missing `README.md` and/or `CHANGELOG.md` |
-| `catalog-verified` | pass | zip sha256 matches `registry/modules.json` for this `id` |
+| `catalog-verified` | pass | exactly one fresh catalog entry binds the id, version, install URL and zip SHA-256; uploaded files cannot earn this check |
 | `official-owner` | pass | no catalog entry matched, but the archive came from a repository under a first-party owner (`OFFICIAL_MODULE_OWNERS`). Provenance, not review: it says who published it, not that anyone checked this build |
 | `unverified-source` | warning | not in the catalog, the hash does not match, and the source is not a first-party repository |
 | `validator` | error | the archive could not be read safely at all - malformed data rejected before anything was staged |
@@ -1346,7 +1230,9 @@ Archive size cap: **50 MB**. Download timeout: **5 minutes**.
 
 - Use semantic versioning, independent of the app's version.
 - Raise `minAppVersion` when you start using something a newer app added (a new `ctx` member, a new block type, a new block field, a new manifest field, a new icon). It is the only thing that stops your module being installed somewhere it cannot work.
-- **This applies to things an older app accepts without complaining, which is most of them.** `manifestProblems()` and `specProblems()` check the fields they know and ignore the rest, so a manifest declaring `storage.secrets` and a spec carrying an `attention` clause install and render fine on an app that predates both — minus the behaviour they were asking for. That is deliberate, and it is what lets a new field reach every module repository without an `apiVersion` bump; it also means nothing will tell you the module is running half-dressed. `minAppVersion` is where you say it: **0.6.0** for a module whose page depends on a credential being stored (`ctx.secretGet` and friends, and `storage.secrets`) or on a block drawing attention to itself (`attention`, `attentionKey`), **0.5.0** for the `storage` block and the record store, **0.4.0** for `ctx.streamActive` and `onConfigChange`. A missing `ctx` member is the loud half of the same problem — a call into `undefined` throws where a spec field merely does nothing.
+- Older validators ignore fields they do not know, so a valid install can silently lack new behaviour. Set `minAppVersion` to **0.6.0** for secrets (`ctx.secretGet` and related methods, `storage.secrets`), attention (`attention`, `attentionKey`) or `commandMethod` on a `terminal` block (an older app refuses the install, reporting `commandTemplate` as missing); **0.5.0** for `storage` and the record store (**0.8.0** if `storage.config.maxKB` or `storage.hostData.maxKB` is above 512: older apps hold those writes to 512 KB whatever was granted); **0.4.0** for `ctx.streamActive` and `onConfigChange`. Missing runtime members throw, while unknown spec fields may simply do nothing.
+- Set `minAppVersion` to **0.7.0** for grouped subnavigation or `detailView: "modal"`, and **0.8.0** for paged table/select sources. The 0.8.0 additions preserve `MODULE_API_VERSION = 2`.
+
 - Keep `CHANGELOG.md` current: it is what the user reads in Settings → Modules → Details before overwriting a working module.
 
 ## Packaging
@@ -1393,7 +1279,7 @@ The in-app catalog is `registry/modules.json` on the configured update repo's `m
 
 1. Attach the zip to a GitHub release.
 2. Hash **that exact file**: `sha256sum my-module-1.0.0.zip`.
-3. Open a pull request adding one object to `registry/modules.json`:
+3. Open a pull request adding one object to `registry/modules.json`. At present `tests/unit/server/registry-catalog.test.ts` accepts first-party modules only: an entry whose `download` is not under an owner in `OFFICIAL_MODULE_OWNERS` fails CI, and a module of another owner is installed from its release URL instead. The object looks like this:
 
 ```json
 {

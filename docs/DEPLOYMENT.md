@@ -9,7 +9,11 @@ together with the module, catalog and verification steps.
 
 ## What a release is
 
-The app ships as a **source folder**. There is no compiled installer: the archive contains the source, and the installer on the target machine pulls the dependencies and builds. All it needs is Node.js 20+ and a network connection (npm registry, and GitHub for the first download).
+The app ships as a **source folder**. The installer installs dependencies and
+builds on the Linux host. Use Node.js **20.19+ on 20.x, or 22.12+**, npm,
+`unzip` and `curl` or `wget`, with access to npm and GitHub. The installer checks
+the Node major version, but the locked Vite toolchain requires this narrower
+range.
 
 A release is therefore the project minus everything the development machine produced (`node_modules/`, `out/`, `data/`).
 
@@ -78,7 +82,7 @@ The asset name is `bored-manager-<version>.zip` (the version inside `package.jso
 On a new Linux machine the bootstrap is one command (see the README). `install.sh` then, in order:
 
 1. Refuse to run as root unless `BM_ALLOW_ROOT=1` (data would live in `/root`).
-2. Require Node.js 20+, and `curl` or `wget`, and `unzip`.
+2. Require Node.js major 20 or later, npm, `curl` or `wget`, and `unzip`; the build toolchain has the narrower Node range above.
 3. Resolve the source: in-place (the script already sits in an app folder), a local `--source` zip, a zip URL, or the latest GitHub release asset `bored-manager-*.zip`. Falling back to the source zip of `codeload.github.com/.../main` only happens when the release API says 404 (no release published yet) - any other failure to reach it (network down, rate-limited, GitHub itself down) aborts the install instead of silently building an unreleased checkout, with a hint to pass `--source <zip-or-url>`. A sibling `.sha256` file is checked when one is available.
 4. Unpack, find the unique folder that contains `package.json` named `bored-manager`.
 5. Copy into `--dir` (default `~/bored-manager`), keeping an existing `data/`.
@@ -89,11 +93,20 @@ On a new Linux machine the bootstrap is one command (see the README). `install.s
 
 `--repair` is steps 6 and 7, in the current folder — what `run.sh` and the in-app updater call. That is how a v0.3.4 install is healed on update.
 
-`--refresh` stops the app, deletes the install folder except accounts / settings / UI config / `data/module-data/` / the secret key / known hosts, then copies the new tree, restores those files, rebuilds and starts the service. Custom modules, metrics, sessions and logs are discarded.
+`--refresh` stops the app, deletes the install folder except accounts / settings / UI config / `data/module-data/` / the secret key / known hosts / the login lockouts (`data/auth-lock.json` and its `.bak`), then copies the new tree, restores those files, rebuilds and starts the service. Custom modules, metrics, sessions and logs are discarded.
 
 `--renew` is a factory reset: after a `YES` prompt (or `--yes` when there is no TTY) it removes the user unit and the whole folder, then installs from scratch.
 
-Running `./install.sh` (or the one-liner) against an existing install is an in-place update: the running process is stopped first, `data/` is kept, `--port` / `--host` are only written when you pass those flags, and the service is restarted. A module you installed yourself (has a `module.json` the new tree does not) is carried over; one that ships with both versions is left at the new version - mirroring what the in-app updater's `update.sh` does with the modules in its backup.
+Running `./install.sh` inside the existing installation rebuilds the source
+already there when `--dir` (default `~/bored-manager`) is that folder; it
+downloads no newer app tree. The bootstrap one-liner or
+`./bored-manager update` fetches a new release. Both stop the running process
+and restart the service. The one-liner keeps all of `data/`;
+`./bored-manager update` keeps the items listed under
+[Updating the app](#updating-the-app) and drops metrics history and old logs.
+Existing listen settings change only when `install.sh` is passed their flags.
+A module folder (one with a `module.json`) absent from the replacement tree
+is carried over; a module present in both is replaced by the new copy.
 
 ```bash
 ./install.sh --repair
@@ -120,7 +133,7 @@ Because the app is a source folder, updating means *replace the whole folder, re
 
 ```bash
 ./bored-manager update                  # latest release of settings.update.repo
-./bored-manager update --source ./bored-manager-0.4.0.zip
+./bored-manager update --source "./bored-manager-<version>.zip"
 ```
 
 ### 1. Download and check
@@ -156,7 +169,7 @@ Non-blocking warnings: the new version is not newer than the installed one (rein
 2. Wait for the app process to disappear (up to 2 minutes).
 3. Rename **the whole app folder** to `<folder-name>.update-backup-<yyyymmdd-hhmmss>` next to it.
 4. Copy the new version into the original path.
-5. Restore from the backup: `data/connections.json` if still present (legacy), `data/user-settings/`, `data/users/`, `data/secret.key`, `data/module-data/`, `data/known-hosts.json`, `data/sessions/`. Metrics history and logs are not kept.
+5. Restore from the backup: `data/connections.json` if still present (legacy), `data/user-settings/`, `data/users/`, `data/secret.key`, `data/module-data/`, `data/known-hosts.json`, `data/auth-lock.json` (and its `.bak` recovery copy), `data/sessions/`. Metrics history and logs are not kept.
 6. Restore **modules** — every folder in the backup's `modules/` the new version does not ship, which since 0.4.3 is all of them.
 7. `install.sh --repair`. If that fails **and** modules were restored, move them to `modules-disabled/` and build once more.
 8. Write `data/update-result.json` (`ok`, `version`, `error`, `finishedAt`, `logPath`) and copy the log to `data/update.log`.
@@ -174,6 +187,7 @@ The next start reads `data/update-result.json` and shows a notice — pushed to 
 | `data/secret.key` | **kept** — otherwise saved passwords and the session cookie secret would not decrypt |
 | `data/module-data/` | **kept** |
 | `data/known-hosts.json` | **kept** |
+| `data/auth-lock.json` (and `.bak`) | **kept** — an update does not lift a login lockout; `./bored-manager unlock` does |
 | `data/sessions/` | **kept** — browsers stay logged in |
 | `data/user-settings/settings.json` | **kept and migrated** |
 | `data/user-settings/modules.json` | **kept** |
@@ -202,7 +216,7 @@ npm run modules:pack -- my-module     # scripts/my-module-1.0.0.zip
 npm run modules:pack -- docs/examples/hello
 ```
 
-Attach the zip to a GitHub release and either hand out the asset URL or open a PR to `registry/modules.json` (see [MODULE-RULESET.md](MODULE-RULESET.md#getting-into-the-catalog)). Users paste the URL into Settings → Modules, pick the file, or press Install on a catalog row.
+Attach the zip to a GitHub release and hand out the asset URL; a first-party module can also get an entry in `registry/modules.json` (see [MODULE-RULESET.md](MODULE-RULESET.md#getting-into-the-catalog)). Users paste the URL into Settings → Modules, pick the file, or press Install on a catalog row.
 
 ## Uninstalling
 

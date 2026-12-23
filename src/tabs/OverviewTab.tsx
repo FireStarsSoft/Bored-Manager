@@ -41,17 +41,21 @@ const liveDisk = (s: SystemSnapshot): ChartPoint => ({
   write: s.diskWrite
 })
 
-const storedCpu = (p: HistoryPoint): ChartPoint => ({ t: p.t, cpu: p.cpu ?? 0 })
-const storedMem = (p: HistoryPoint): ChartPoint => ({
-  t: p.t,
-  mem: p.memTotal ? (p.memUsed / p.memTotal) * 100 : 0
-})
-const storedNet = (p: HistoryPoint): ChartPoint => ({ t: p.t, rx: p.netRx ?? 0, tx: p.netTx ?? 0 })
-const storedDisk = (p: HistoryPoint): ChartPoint => ({
-  t: p.t,
-  read: p.diskRead ?? 0,
-  write: p.diskWrite ?? 0
-})
+/** A stored reading that is missing is left out of the point: it is not a zero. */
+const storedPoint = (t: number, values: Record<string, number | undefined>): ChartPoint => {
+  const point: ChartPoint = { t }
+  for (const [key, value] of Object.entries(values)) {
+    if (value !== undefined && Number.isFinite(value)) point[key] = value
+  }
+  return point
+}
+
+const storedCpu = (p: HistoryPoint): ChartPoint => storedPoint(p.t, { cpu: p.cpu })
+const storedMem = (p: HistoryPoint): ChartPoint =>
+  storedPoint(p.t, { mem: p.memTotal ? (p.memUsed / p.memTotal) * 100 : undefined })
+const storedNet = (p: HistoryPoint): ChartPoint => storedPoint(p.t, { rx: p.netRx, tx: p.netTx })
+const storedDisk = (p: HistoryPoint): ChartPoint =>
+  storedPoint(p.t, { read: p.diskRead, write: p.diskWrite })
 
 // Each card subscribes to just the slice it needs, so a network tick does
 // not re-render an unrelated card.

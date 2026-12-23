@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { Puzzle } from 'lucide-react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TableBlock } from '@shared/module-ui'
 import type { ModuleManifest } from '@shared/modules'
@@ -96,6 +97,14 @@ describe('row detail containers', () => {
 
     const overlay = document.querySelector('[data-slot="dialog-overlay"]')
     expect(overlay?.className).toContain('bg-black/40')
+  })
+
+  it('does not dress a section in the drawer as the header of the Overview card behind it', () => {
+    const onCard: BlockCtx = { ...ctx, card: { icon: Puzzle, fast: 'probe' } }
+    render(<TableBlockView block={{ ...block(), rowDetail: [{ type: 'section', title: 'Inside', blocks: [] }] }} ctx={onCard} />)
+    fireEvent.click(screen.getByText('pool-a'))
+    expect(screen.getByText('Inside')).toBeInTheDocument()
+    expect(document.querySelector('[data-card-interval]')).toBeNull()
   })
 
   it('shows nothing until a row is clicked', () => {

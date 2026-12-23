@@ -20,7 +20,7 @@ tag, after the version bump is already committed.
 | Need | Why | Check |
 |---|---|---|
 | Linux, macOS or WSL2 | `scripts/package.sh`, `verify-lifecycle.sh` and `install.sh` are bash and assume POSIX tools | `uname -s` |
-| Node **20 or newer** | what CI runs, and what `engines` expects | `node -v` |
+| Node **20.19+ on 20.x, or 22.12+** | the locked Vite build toolchain's engine range; CI uses current Node 20.x | `node -v` |
 | A clean checkout on the branch you are releasing | the packager walks the working tree, not the index — an uncommitted file ships | `git status --porcelain` prints nothing |
 | `gh`, authenticated, with `repo` scope | the release workflow uses it; you need it to check the result | `gh auth status` |
 | Push rights **and tag rights** on the repository | a protected tag pattern fails after the commit is already pushed | `gh api repos/<owner>/<repo> --jq .permissions` |
@@ -95,8 +95,10 @@ memorising:
 7. **Commit**, then tag and push:
 
    ```bash
-   git tag v0.6.0
-   git push origin main --follow-tags
+   VERSION="$(node -p 'require("./package.json").version')"
+   git tag -a "v$VERSION" -m "Bored Manager $VERSION"
+   git push origin main
+   git push origin "v$VERSION"
    ```
 
 8. **Watch the workflow.** `release.yml` re-runs everything above, then does two
@@ -108,7 +110,7 @@ memorising:
    | Gate | A failure means |
    |---|---|
    | Verify tag matches package version | the tag and `package.json` disagree — delete the tag, fix, re-tag |
-   | `npm run check` | something passed locally and not on Node 20; do not re-run hoping |
+   | `npm run check` | source, dependencies or environment disagree with the local checks; inspect the failure before retrying |
    | `modules:verify` | `modules.lock.json` is stale — `npm run modules:lock` and commit |
    | `verify-lifecycle.sh` | install/update/uninstall broke; the archive would strand people mid-update |
    | Install from the release archive | the archive is not installable. Nothing is published |
@@ -145,9 +147,10 @@ In the module's own repository.
    curl -sL <download-url> | sha256sum
    ```
 
-   A mismatch is not fatal to installing — it costs the user a warning — but it
-   means the two builds differ, and that is worth understanding before you vouch
-   for one in the catalog.
+   A mismatch means the builds differ. A catalog entry carrying the step 4 hash
+   cannot verify the published asset; a first-party repository may still
+   receive owner trust. Resolve the mismatch
+   before vouching for the published archive in the catalog.
 
 ---
 
@@ -179,25 +182,32 @@ existed.
 
 ### 5.1 Refreshing an entry a module already has
 
-In **this** repository, after the module's release is published:
+In **this** repository, after the module's release is published, download the
+asset and let the script write the entry:
 
-```jsonc
-{
-  "id": "disk",
-  "version": "2.1.1",
-  "download": "https://github.com/FireStarsSoft/Bored-Manager-Disk/releases/download/v2.1.1/disk-2.1.1.zip",
-  "sha256": "<the hash from §3 step 4, confirmed against the published asset>",
-  "verifiedAt": "<the day you checked it>"
-}
+```bash
+curl -fsSL -o /tmp/disk-2.1.1.zip <download-url>
+npm run modules:catalog-entry -- /tmp/disk-2.1.1.zip --url <download-url>
 ```
 
-Those four fields move every time. **`minAppVersion` moves too, whenever the
-release raised it** — and forgetting it is worse than it looks, because the
-catalog entry is what the Update button reads, not the manifest inside the
-archive. An entry still claiming `0.4.0` for a module that now needs `0.6.0`
-lights the button up for everyone on the older app, downloads the zip, and
-fails at grading: the one case the dimmed-button-with-a-reason design exists
-to prevent.
+Put the printed entry in `registry/modules.json` in place of the module's old
+one. Its `description` is the manifest's, and the Modules page shows the
+catalog's: where the old entry says more (`processes` and `openwrt` do today),
+keep the old `description`.
+**The archive must be the downloaded asset, not a local build**: `sha256`
+is taken from the file you give the script, and what installs compare it with is
+the published file. It must also equal the hash from §3 step 4; §3 step 6 says
+what a mismatch means. `verifiedAt` is today unless you add `--date YYYY-MM-DD`.
+
+The script prints no entry when one breaks a rule, and
+`tests/unit/server/registry-catalog.test.ts` holds the whole file to the same
+rules. What no rule can see is a `minAppVersion` that was not raised with the
+release, so do not edit that field by hand: the script copies it from the
+manifest. Forgetting it is worse than it looks, because the catalog entry is what
+the Update button reads, not the manifest inside the archive. An entry still
+claiming `0.4.0` for a module that now needs `0.6.0` lights the button up for
+everyone on the older app, downloads the zip, and fails at grading: the one case
+the dimmed-button-with-a-reason design exists to prevent.
 
 `registry/modules.json` on `main` **is** the catalog every install reads, live
 and without an app release — which is the whole benefit and the whole risk. An
@@ -291,7 +301,7 @@ All of these ticked means the app and its modules are ready to install, update
 and manage. Any of them unticked means they are not, whatever the workflow said.
 
 - [ ] Tag and `package.json` / `module.json` version agree
-- [ ] `npm run check` passes locally on Node 20 or newer
+- [ ] `npm run check` passes locally on a Node version supported by the locked toolchain
 - [ ] `modules.lock.json` is regenerated and committed
 - [ ] The channel tables in `ARCHITECTURE.md` match the code (`npm test` proves it)
 - [ ] `CHANGELOGS.MD` (app) or `<id>/CHANGELOG.md` (module) has an entry

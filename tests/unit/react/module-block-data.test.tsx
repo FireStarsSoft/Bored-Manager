@@ -42,6 +42,7 @@ import { useModuleSpecs } from '../../../src/lib/module-registry'
 import { useApp } from '../../../src/state/store'
 import { BlockData } from '../../../src/modules/binding'
 import { ChartBlockView } from '../../../src/modules/blocks/ChartBlock'
+import { StatBlockView } from '../../../src/modules/blocks/StatBlock'
 import { SectionBlockView } from '../../../src/modules/blocks/SectionBlock'
 import { TooltipProvider } from '../../../src/components/ui/tooltip'
 
@@ -70,6 +71,20 @@ beforeEach(() => {
 })
 
 afterEach(() => cleanup())
+
+it('keeps an unread measurement out of both the stat value and its sparkline', () => {
+  const now = Date.now()
+  pushLatest('probe', 'snapshot', { bound: null })
+  for (const point of [{ t: now - 2000, bound: 7 }, { t: now - 1000, bound: null }, { t: now, bound: 0 }])
+    pushSeries('probe', 'series', point)
+  render(<StatBlockView block={{ type: 'stat', label: 'Bound', format: 'number',
+    source: { kind: 'stream', event: 'snapshot', path: 'bound' },
+    spark: { source: { kind: 'stream', event: 'series' }, key: 'bound' } }}
+    ctx={{ moduleId: 'probe', machineId: 'a', visible: true, compact: false, windowSec: 60 }} />)
+  expect(screen.getByText('—')).toBeInTheDocument()
+  const points = (chartMocks.sparkline.mock.calls.at(-1)?.[0] as { data: Array<{ t: number; v?: number }> }).data
+  expect(points.map(point => point.v)).toEqual([7, undefined, 0])
+})
 
 describe('module block data isolation', () => {
   it('does not re-render a stream source when core system metrics change', () => {

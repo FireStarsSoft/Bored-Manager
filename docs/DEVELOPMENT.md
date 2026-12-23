@@ -4,10 +4,12 @@ Getting the project running, and where to put a change.
 
 ## Setup
 
-**Linux** (Ubuntu / Kali preferred) or **WSL2**, Node.js 20+. The target machine you connect to has to be Linux. The server is not supported outside Linux — use WSL2 if that is your desktop.
+Use **Linux** or **WSL2** for a local target. The supported server environment
+is Linux; the connected target must also be Linux. The locked Vite toolchain
+requires Node.js **20.19+ on 20.x, or 22.12+**, with npm.
 
 ```bash
-npm install --include=dev
+npm ci --include=dev
 ```
 
 `--include=dev` matters: with `NODE_ENV=production` in the environment npm skips devDependencies, and `tsx` / Vite / TypeScript are devDependencies.
@@ -27,17 +29,26 @@ Open the URL Vite prints (typically `http://localhost:5173`). The same `/api` an
 | `npm run dev` | Vite renderer, hot reload |
 | `npm run build` | production bundle: `out/renderer/` + `out/server/index.mjs` (runs `licenses.mjs` first) |
 | `npm run start` | `node out/server/index.mjs` |
-| `npm run typecheck` | `tsc --noEmit` for server, renderer, and tests (`tsconfig.test.json`); **includes every module's `main/`** |
+| `npm run typecheck` | `tsc --noEmit` for server, renderer, and tests (`tsconfig.test.json`); includes `main/` under this checkout's `modules/` and worked examples |
 | `npm test` | Vitest unit + integration, then the protocol contract: every RPC, send, push and `/api` route has to line up between `server/`, `src/lib/ws-api.ts` **and** the channel tables in [ARCHITECTURE.md](ARCHITECTURE.md) |
 | | Three of those tests are sweeps rather than cases, and each fails on something *new* rather than something broken: every block type in `BlockRenderer` has to be rendered by `every-block-type.test.tsx`, every module in the lock has to be listed in `spec-contract.test.ts` (which activates it and checks that every method its specs call is one its `main/` registered), and every installer check id has to appear in [MODULE-RULESET.md](MODULE-RULESET.md) |
 | `npm run check` | typecheck then `npm test` |
 | `npm run modules:lock` | regenerate `modules/modules.lock.json` |
 | `npm run modules:verify` | fail if the lock is out of date |
 | `npm run modules:pack -- <id-or-path>` | zip one module for distribution |
+| `npm run modules:catalog-entry -- <zip> --url <download>` | print the catalog entry for a downloaded release asset ([RELEASE.md](RELEASE.md#5-catalog-and-lists)) |
+| `npm run modules:consumers -- --module /frozen/module --out /private/new-results` | typecheck, compile and validate UI specs of real consumers against this app's shared SDK; repeat `--module` for more consumers |
 | `./run.sh` | production start: build if sources are newer, then exec the server |
 | `./bored-manager start\|stop\|status\|unlock\|update\|uninstall` | the installed-app launcher |
 
-`BM_DEV=1` blocks installing an in-app **app** update (the folder is about to move). Putting a module folder in `modules/` and using Settings → Reload (or restarting `dev:server`) is how you iterate on one.
+`BM_DEV=1` blocks installing an in-app **app** update (the folder is about to move). Put a module folder in `modules/` and restart `dev:server` to add it; after that, Settings → Reload rebuilds it while you iterate.
+
+Use fixed source copies for consumer checks. The command records input and
+bundle hashes, checks source stability, and leaves its artifacts in the new
+output directory. It uses the host compiler and current `shared/` types,
+instead of each consumer's older vendored SDK. Passing proves build/spec
+compatibility; runtime behaviour still needs the module's own tests and a
+suitable target. It does not install, publish or change module API versions.
 
 ## Where things live
 
@@ -87,7 +98,7 @@ scripts/             package.sh, update.sh, module tooling, licenses.mjs
 | Add a card to the Overview from app data | `src/tabs/OverviewTab.tsx` + `CORE_WIDGETS` in `SettingsTab.tsx` |
 | Add a card from module data | the module's `ui/widgets/<id>.json` and a `widgets` entry in `module.json` |
 | Change how a chart looks | `src/components/charts.tsx` — both components, they share the constants |
-| Add a setting | `AppSettings` + `DEFAULT_SETTINGS` in `shared/types.ts`, the merge in `server/services/store.ts`, and a control in `SettingsTab.tsx` |
+| Add a setting | `AppSettings` + `DEFAULT_SETTINGS` in `shared/types.ts`, normalization in `shared/app-settings.ts`, and a control in `SettingsTab.tsx` |
 | Add something a module's **main** half needs | `ModuleContext` in `shared/modules.ts` |
 | Add a **block type** | see below |
 
@@ -121,7 +132,7 @@ Only for something that belongs in the core (a metric that feeds the Overview fr
 1. Write the service in `server/services/`, taking an emit callback, exposing a `Poller` and a `reset()`.
 2. Instantiate it in `ipc.ts` and wire the emit to a `push:*` channel.
 3. Start and stop it in `applyPollers()`.
-4. Reset it in `teardownSession()` and in `conn:connect`.
+4. Reset it in the per-machine connection/teardown paths (`teardownMachine()`), so reconnects cannot reuse a previous session's counters.
 5. Add the channel to `Api` in `src/lib/api.ts` and to `src/lib/ws-api.ts`.
 6. Subscribe in `src/state/store.ts` `init()`.
 

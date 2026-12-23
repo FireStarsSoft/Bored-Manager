@@ -50,7 +50,7 @@ import {
 } from '@shared/modules'
 import { log } from '../log'
 import { moduleSecrets, secretGrantFor } from './module-secrets'
-import { dataDir, moduleConfigPath, moduleDataPath } from './store'
+import { dataDir, moduleConfigPath, moduleDataPath, setModuleJsonLimits } from './store'
 import { writeAtomicPrivateJson } from './private-file'
 
 /** One file per set per UTC day: `20260829.jsonl`, which sorts chronologically. */
@@ -220,6 +220,17 @@ export class ModuleStorage {
     // cannot disagree about what a module was allowed.
     moduleSecrets.setGrants(
       new Map([...this.grants].map(([moduleId, grant]) => [moduleId, grant.secrets]))
+    )
+    // The config and per-host JSON stores are capped at the write in store.ts,
+    // for the same reason and the same way: a declared `maxKB` above the
+    // default only works if the writer is told about it.
+    setModuleJsonLimits(
+      new Map(
+        [...this.grants].map(([moduleId, grant]) => [
+          moduleId,
+          { configBytes: grant.config.grantedBytes, hostDataBytes: grant.hostData.grantedBytes }
+        ])
+      )
     )
     if (!this.swept) {
       this.swept = true

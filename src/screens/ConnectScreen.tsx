@@ -3,6 +3,7 @@ import { RotateCw } from 'lucide-react'
 import { useApp, type SessionMachine } from '@/state/store'
 import { machineEndpoint, machineLabel } from '@/lib/machine-format'
 import { useReconnectSessionMachine } from '@/lib/session-reconnect'
+import { sshFingerprint } from '@/lib/ssh-fingerprint'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -105,7 +106,7 @@ export function ConnectScreen(): React.JSX.Element | null {
                 {challenge.host}:{challenge.port}
               </div>
               <div className="mt-1 break-all font-mono text-xs">
-                SHA256:{challenge.fingerprint}
+                {sshFingerprint(challenge.fingerprint)}
               </div>
             </>
           )

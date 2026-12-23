@@ -6,6 +6,13 @@
    rather than by prefers-color-scheme, because it is a saved setting. */
 @custom-variant dark (&:is(.dark *));
 
+/* The components in src/components/ui write `data-active:` and
+   `data-horizontal:`; Radix marks its parts with data-state and
+   data-orientation. */
+@custom-variant data-active (&[data-state='active']);
+@custom-variant data-horizontal (&[data-orientation='horizontal']);
+@custom-variant data-vertical (&[data-orientation='vertical']);
+
 /*
  * Light theme. Cool blue-grey to stay in the same family as the dark one, with
  * the accent blues darkened enough to keep contrast on white surfaces.

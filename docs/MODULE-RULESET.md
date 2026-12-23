@@ -1231,7 +1231,7 @@ Archive size cap: **50 MB**. Download timeout: **5 minutes**.
 - Use semantic versioning, independent of the app's version.
 - Raise `minAppVersion` when you start using something a newer app added (a new `ctx` member, a new block type, a new block field, a new manifest field, a new icon). It is the only thing that stops your module being installed somewhere it cannot work.
 - Older validators ignore fields they do not know, so a valid install can silently lack new behaviour. Set `minAppVersion` to **0.6.0** for secrets (`ctx.secretGet` and related methods, `storage.secrets`), attention (`attention`, `attentionKey`) or `commandMethod` on a `terminal` block (an older app refuses the install, reporting `commandTemplate` as missing); **0.5.0** for `storage` and the record store (**0.8.0** if `storage.config.maxKB` or `storage.hostData.maxKB` is above 512: older apps hold those writes to 512 KB whatever was granted); **0.4.0** for `ctx.streamActive` and `onConfigChange`. Missing runtime members throw, while unknown spec fields may simply do nothing.
-- Set `minAppVersion` to **0.7.0** for grouped subnavigation or `detailView: "modal"`, and **0.8.0** for paged table/select sources. The 0.8.0 additions are currently unreleased in this source tree; they preserve `MODULE_API_VERSION = 2`.
+- Set `minAppVersion` to **0.7.0** for grouped subnavigation or `detailView: "modal"`, and **0.8.0** for paged table/select sources. The 0.8.0 additions preserve `MODULE_API_VERSION = 2`.
 
 - Keep `CHANGELOG.md` current: it is what the user reads in Settings → Modules → Details before overwriting a working module.
 

@@ -16,9 +16,7 @@ completed acceptance. Current compatibility and migration guidance remains in
 [MODULES.md](MODULES.md#what-an-app-update-does-to-modules) and
 [MAINTENANCE.md](MAINTENANCE.md#schema-versions).
 
-## 0.8.0 — Unreleased
-
-Not tagged and not published. Source version 0.8.0 (`package.json`).
+## 0.8.0
 
 **For module authors**
 

@@ -2,6 +2,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readFileSync,
   utimesSync,
   writeFileSync
 } from 'node:fs'
@@ -93,6 +94,41 @@ describe('structural update validation helper', () => {
     expect(result.validation.status).toBe('error')
     expect(result.validation.checks.find((check) => check.id === 'version')?.ok).toBe(false)
     expect(result.validation.warnings.join(' ')).toMatch(/does not prove publisher identity/)
+  })
+
+  it('compares the Node.js the new version needs with the one that runs here', () => {
+    const grade = (engines: unknown, nodeVersion: string) => {
+      const file = join(fixtureRoot, 'package.json')
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), engines }))
+      const { validation } = validateUpdateTree(fixtureRoot, { currentVersion: '1.0.0', nodeVersion })
+      return { ...validation, node: validation.checks.find((check) => check.id === 'node') }
+    }
+
+    const old = grade({ node: '>=22.12.0' }, '20.19.4')
+    expect(old.status).toBe('error')
+    expect(old.node?.label).toBe('Node.js on this server is 22.12.0 or newer')
+    // An install outside the default folder has to be named, or the command makes a second one.
+    expect(old.node?.detail).toMatch(
+      /^This server runs 20\.19\.4\. Nothing was changed\. .*README.*bash -s -- --dir <folder>/
+    )
+    expect(grade({ node: '>=22.12.0' }, '22.11.0').status).toBe('error')
+
+    for (const nodeVersion of ['22.12.0', '22.20.1', '24.0.0']) {
+      const { status, node } = grade({ node: '>=22.12.0' }, nodeVersion)
+      expect({ status, ok: node?.ok }).toEqual({ status: 'pass', ok: true })
+    }
+  })
+
+  it('leaves the check out for a version that names no Node.js minimum, and says when it cannot read one', () => {
+    const without = validateUpdateTree(fixtureRoot, { currentVersion: '1.0.0' }).validation
+    expect(without.status).toBe('pass')
+    expect(without.checks.map((check) => check.id)).not.toContain('node')
+
+    const file = join(fixtureRoot, 'package.json')
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), engines: { node: '^22 || 24' } }))
+    const odd = validateUpdateTree(fixtureRoot, { currentVersion: '1.0.0' }).validation
+    expect(odd.status).toBe('pass')
+    expect(odd.warnings).toContain('The Node.js version this archive needs ("^22 || 24") could not be checked')
   })
 
   it('digests exact bytes, including carriage returns', async () => {

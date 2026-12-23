@@ -4,7 +4,7 @@
 // call. The app renders this itself (src/modules/BlockRenderer.tsx); nothing
 // here executes - it is read, validated (`specProblems`) and walked.
 import type { ModuleManifest } from './modules'
-import { CORE_HISTORY_STREAMS, ownsHistoryStream } from './modules'
+import { CORE_HISTORY_STREAMS, compareVersions, ownsHistoryStream } from './modules'
 import { isRecord } from './validation'
 
 /** Appends one query argument to an invoke method; sorting uses a leading '-' for descending. */
@@ -970,6 +970,11 @@ function checkSource(problems: string[], where: string, source: unknown, manifes
     case 'invoke':
       if (s['paged'] != null && typeof s['paged'] !== 'boolean') problems.push(`${where}.paged must be boolean`)
       if (s['paged'] === true && (!allowPaged || s['path'] != null)) problems.push(`${where}: paged sources are only for tables/select options and cannot use path`)
+      // An older app has no paging and ignores the field, so the page would
+      // load there and stay wrong. minAppVersion is what stops the install.
+      if (s['paged'] === true && (typeof manifest.minAppVersion !== 'string' || compareVersions(manifest.minAppVersion, '0.8.0') < 0)) {
+        problems.push(`${where}: a paged source needs "minAppVersion": "0.8.0" or later in module.json`)
+      }
       checkMethod(problems, where, s['method'], manifest)
       if (s['args'] != null && !Array.isArray(s['args'])) {
         problems.push(`${where}.args is not an array`)

@@ -201,8 +201,21 @@ LEAF_NAME="$(basename "$APP_DIR")"
     fail "No permission to write in '$PARENT_DIR', so the app folder cannot be replaced."
 for tool in node npm; do
     command -v "$tool" >/dev/null 2>&1 || \
-        fail "$tool was not found on PATH. Install Node.js 20+ and run the update again."
+        fail "$tool was not found on PATH. Install Node.js with npm and run the update again."
 done
+# What the new version says it needs ("engines" in its package.json), if this
+# Node.js is older. install.sh --repair refuses it too, but only after the swap.
+NODE_NEEDED="$(node --input-type=commonjs -e '
+    const { engines } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const need = /^>=(\d+)\.(\d+)\.(\d+)$/.exec((engines && engines.node) || "");
+    const have = process.versions.node.split(".").map((n) => parseInt(n, 10));
+    const at = need ? [0, 1, 2].find((i) => have[i] !== Number(need[i + 1])) : undefined;
+    if (at !== undefined && have[at] < Number(need[at + 1])) process.stdout.write(need[0].slice(2));
+' "$STAGING_DIR/package.json")" || fail "'$STAGING_DIR/package.json' could not be read."
+# The browser shows this message with the app's folder replaced by "[path]", so
+# it says what --dir is, too.
+[ -z "$NODE_NEEDED" ] || \
+    fail "Version ${NEW_VERSION:-unknown} needs Node.js $NODE_NEEDED or newer; this server has $(node -v). Nothing was changed. Install a newer Node.js, then run the install command from the README with the folder of this app, ending in \"bash -s -- --dir '$APP_DIR'\": it updates in place, keeps your data and makes the service use the new Node.js."
 
 # --- 2. Stop the running app, then wait for it to close -----------------------
 log "Stopping the running app..."

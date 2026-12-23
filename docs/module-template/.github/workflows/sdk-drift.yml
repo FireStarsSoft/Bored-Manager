@@ -1,0 +1,24 @@
+name: sdk-drift
+# shared/ and vendor/ are copies of app files pinned to one ref in
+# sdk.lock.json (see scripts/sync-sdk.mjs). Nothing breaks the moment the app
+# changes one - a module compiled against an older SDK still installs - but this
+# is the only place that would ever notice, so ask once a week rather than
+# finding out from a type error after the next re-pin. The files every module
+# repository shares are copies too, pinned in template.lock.json, and are asked
+# about the same way.
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: node scripts/sync-sdk.mjs --against main
+      # Also when the step above found drift, so that one does not hide the other.
+      - run: node scripts/sync-sdk.mjs --lock template.lock.json --against main
+        if: ${{ !cancelled() }}

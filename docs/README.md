@@ -15,6 +15,7 @@ for release status; an unreleased SDK addition is not a published release.
 | [MAINTENANCE.md](MAINTENANCE.md) | keep it healthy between releases: schema versions, the required-file lists, reviewing a community module, reading the logs |
 | [CHANGELOGS.MD](CHANGELOGS.MD) | current source changes and the link to published release history |
 | [examples/hello/](examples/hello/) | copy a complete, working v2 module as a starting point |
+| [module-template/](module-template/) | change a workflow or script that every module repository shares — the source of those copies; see [MODULE-REPO.md](MODULE-REPO.md), section 4 |
 
 The user-facing overview — features, requirements, installation, troubleshooting — is in [../README.MD](../README.MD).
 

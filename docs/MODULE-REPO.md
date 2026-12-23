@@ -48,11 +48,10 @@ These are the usual places to rename, then run the copied repository's checks:
 | 1 | the module folder itself | `gpu/` → `<your-id>/` |
 | 2 | `<id>/module.json` | `id` **must equal the folder name** — the packer and the installer both check it |
 | 3 | `package.json` `name` | the repository's npm name, not the module id |
-| 4 | `package.json` `pack` script | `node scripts/package-module.mjs <id> dist` |
-| 5 | `tsconfig.json` `include` | the module folder |
-| 6 | `.github/workflows/release.yml` | the two `<id>/module.json` reads in the tag check and the notes |
-| 7 | `scripts/check-specs.mjs`, `scripts/compile-module.mjs` | the module folder they walk |
-| 8 | `README.md` | the repository name, the install table, the layout block |
+| 4 | `package.json` `boredManager.moduleId` | the module id; the shared scripts and workflows read it here and nowhere else |
+| 5 | `package.json` `pack` script | `node scripts/package-module.mjs <id> dist` |
+| 6 | `tsconfig.json` `include` | the module folder |
+| 7 | `README.md` | the repository name, the install table, the layout block |
 
 Search the copied repository for its old id and repository name. Validate the
 pack command and workflow separately; typechecking alone does not exercise
@@ -73,9 +72,11 @@ them.
 shared/              vendored copy of the app's shared/ — what `@shared/*` means
 vendor/              vendored copy of the app's module compiler, plus two shims
 tests/               unit tests for main/, on the app's own module harness
-scripts/             packaging, the SDK sync, and the checks CI runs
+scripts/             packaging, the SDK sync, the release steps, and the checks CI runs
 .github/workflows/   ci.yml, release.yml, sdk-drift.yml
+.nvmrc               the Node line the release and the drift check run on
 sdk.lock.json        which app ref the two vendored folders came from
+template.lock.json   hashes of the files every module repository shares
 .gitattributes       LF, everywhere — see section 5
 ```
 
@@ -141,6 +142,36 @@ The pin may lag an app release. Re-pinning SDK/tooling outside `<id>/` does not
 change the module archive's source. It still needs compatibility checks before
 the next release; a hash pin alone does not establish runtime compatibility.
 
+### The files every module repository shares
+
+The three workflows, `.nvmrc`, `vitest.config.ts` and the scripts for the sync,
+the packer, the specs, the compile step and the release are the same in every
+first-party repository, byte for byte. Their source is
+[`module-template/`](module-template/) here. Each repository records their hashes in
+`template.lock.json`, which has the format of `sdk.lock.json` and is read by the
+same script through `--lock`:
+
+| Command | Online? | Use it |
+|---|---|---|
+| `npm run template:check` | no | in `npm run check`, right after `sdk:check`: did someone edit a copy? |
+| `npm run template:sync` | yes | copy the files again from this repository's `main` |
+| `npm run template:sync -- --from <app checkout>` | no | the same, from a local checkout |
+
+A change is made in `module-template/` first, then copied to every repository:
+
+```bash
+for r in <module repositories>; do (cd "$r" && npm run template:sync -- --from <app checkout>) || break; done
+```
+
+The loop copies the files a lock names. For a file that is new in `module-template/`,
+first add its entry (`from`, `to`, an empty `sha256`) to each `template.lock.json`.
+
+What differs between repositories stands in their `package.json`:
+`boredManager.moduleId`, and `release:check`, the checks a release has to pass.
+That is `npm run check`, plus what only a release is held to; OpenWRT adds
+`pin:check` there. A repository that needs its own version of a shared file leaves
+that file out of its `template.lock.json`: the missing entry is the record.
+
 ---
 
 ## 5. `.gitattributes`, and why it is not a style preference
@@ -172,12 +203,13 @@ Repositories using the first-party template run these checks locally and in CI.
 Use their `package.json` and workflow as the command reference:
 
 ```bash
-npm run check   # sdk:check → typecheck → test → specs → compile
+npm run check   # sdk:check → template:check → typecheck → test → specs → compile
 ```
 
 | Step | What it proves |
 |---|---|
 | `sdk:check` | the vendored copies are still the app's, byte for byte |
+| `template:check` | the files every module repository shares are still the shared ones |
 | `typecheck` | `tsc` over the module, the vendored SDK and the tests |
 | `test` | Vitest over `tests/`, on the app's own `moduleHarness` |
 | `specs` | every `ui/*.json` through the app's real spec validator |
@@ -185,7 +217,10 @@ npm run check   # sdk:check → typecheck → test → specs → compile
 
 `npm run pack` is not in `check`; CI runs it as a separate step, because the zip
 is what people install and packaging applies rules of its own. A release should
-not be able to fail for something a push could have found first.
+not be able to fail for something a push could have found first. For the same
+reason CI then runs the two release steps of `scripts/release-module.mjs`, the
+tag check and the notes, and does all of this on every Node line the module
+supports.
 
 For a large `main/` tree, add repository-specific size and import-boundary
 checks where they help maintainability. The app's compiler enforces the module
@@ -200,12 +235,15 @@ against the current host types/compiler; it does not replace runtime tests.
 
 ## 7. `npm run pack`, and why the same source packs to the same bytes
 
-The repository's `scripts/package-module.mjs` is the app's own script with two
+The repository's `scripts/package-module.mjs` is the app's own script with four
 changes:
 
 1. a module id resolves against the repository root rather than a `modules/`
    folder;
-2. **every entry carries a fixed timestamp instead of the clock.**
+2. **every entry carries a fixed timestamp instead of the clock;**
+3. an archive that is already there is replaced only with `--overwrite`;
+4. the archive's `sha256` is written beside it, in a folder that is made when it
+   is missing.
 
 The second is the interesting one. The zip format stores a modification time
 per entry, so packing twice from the same source at two different moments
@@ -217,7 +255,9 @@ That is what makes the `sha256` in `registry/modules.json` mean something. It
 stops being "the hash of the file that happened to be uploaded" and becomes a
 claim anyone can check by cloning the tag and packing it themselves. It is also
 how a release is verified before it is announced: pack, hash, delete `dist/`,
-pack again, and the two hashes must agree.
+pack again, and the two hashes must agree. The packer does not replace an archive
+that is already there, because its name is that of a version somebody may have
+published; `npm run pack -- --overwrite` rebuilds one on purpose.
 
 ```bash
 npm run pack                      # dist/<id>-<version>.zip and its .sha256
@@ -239,18 +279,22 @@ everything a push would have and three things a push cannot:
 
 1. **The tag matches `<id>/module.json`.** The manifest is the only place the
    version lives — the app reads it from there — so the tag has to agree with
-   the manifest, not the other way round.
-2. `npm run check`, then `npm run pack`, from a clean checkout.
+   the manifest, not the other way round. `scripts/release-module.mjs tag`
+   compares them.
+2. `npm run release:check`, then `npm run pack`, from a clean checkout.
 3. **Exactly one `.zip` is attached.** The app picks a module archive by "the
    only zip asset that is not the app's own `bored-manager-X.Y.Z.zip`", so a
    second one turns every install into an error rather than a guess. The
-   `.sha256` goes up beside it.
+   `.sha256` goes up beside it. `scripts/release-module.mjs notes` refuses
+   anything else. CI runs both commands of that script on every pull request, so
+   what is left for the tag to show is the tag trigger, what `release:check` adds
+   to `check`, and the upload.
 
 Cutting one:
 
 ```bash
 # 1. version in <id>/module.json, a section in <id>/CHANGELOG.md
-npm run check && npm run pack     # note the hash
+npm run release:check && npm run pack     # note the hash
 git commit -am "release <id> <version>"
 git tag -a v<version> -m "<id> <version>" && git push origin v<version>
 gh release view v<version>

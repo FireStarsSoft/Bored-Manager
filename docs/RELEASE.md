@@ -19,8 +19,8 @@ tag, after the version bump is already committed.
 
 | Need | Why | Check |
 |---|---|---|
-| Linux, macOS or WSL2 | `scripts/package.sh`, `verify-lifecycle.sh` and `install.sh` are bash and assume POSIX tools | `uname -s` |
-| Node **20.19+ on 20.x, or 22.12+** | the locked Vite build toolchain's engine range; CI uses current Node 20.x | `node -v` |
+| Linux or WSL2 | `scripts/package.sh`, `verify-lifecycle.sh` and `install.sh` are bash and assume POSIX tools | `uname -s` |
+| Node **22.12 or newer** | `engines` in `package.json`; CI runs 22 and 24, the release builds on 22 | `node -v` |
 | A clean checkout on the branch you are releasing | the packager walks the working tree, not the index — an uncommitted file ships | `git status --porcelain` prints nothing |
 | `gh`, authenticated, with `repo` scope | the release workflow uses it; you need it to check the result | `gh auth status` |
 | Push rights **and tag rights** on the repository | a protected tag pattern fails after the commit is already pushed | `gh api repos/<owner>/<repo> --jq .permissions` |
@@ -57,9 +57,14 @@ memorising:
 
 ## 2. Releasing the app
 
-1. **Version** — raise `version` in `package.json`. That single field drives the
-   archive name, what the updater reports as installed, and the comparison the
-   updater shows. Nothing else carries the app version.
+1. **Version** — raise it with `npm version <x.y.z> --no-git-tag-version`, which
+   writes `package.json` and `package-lock.json`. The field in `package.json`
+   drives the archive name, what the updater reports as installed, and the
+   comparison the updater shows.
+
+   The one-liner runs `install.sh` from `main`, so a change to it, `NODE_MIN`
+   included, reaches users when it is merged and not when the tag is pushed.
+   Merge such a change right before the release that needs it.
 2. **Schema versions** — if a settings field changed shape, bump
    `SETTINGS_VERSION` and write the conversion. If the module contract broke,
    bump `MODULE_API_VERSION` — and read
@@ -75,18 +80,22 @@ memorising:
    `ARCHITECTURE.md` are the one part you cannot skip: `npm test` parses them
    and fails if the RPC, send, push or `/api` surface disagrees with the code in
    either direction.
-5. **Checks** — all of them, locally, before the tag:
+5. **Checks** — all of them, locally, before the tag. Run `npm run modules:lock`
+   first and commit the result if it changed.
 
    ```bash
-   npm run check          # typecheck (server, renderer, tests) then the suite
-   npm run build
-   npm run modules:lock   # the packager does this too; commit the result
-   npm run modules:verify
-   npm run modules:specs
-   npm run modules:compile
-   bash scripts/verify-lifecycle.sh
-   bash scripts/package.sh --check
+   BM_MODULE_REPOS=<folder> npm run release:check
    ```
+
+   This is the command `ci.yml` and `release.yml` run. `GATES` in
+   `scripts/release-check.mjs` is the list of what it checks, with what each
+   failure means; it stops at the first one and prints that.
+
+   `BM_MODULE_REPOS` names a folder that holds the module repositories side by
+   side, so the first-party modules are checked against this app's `shared/`.
+   GitHub has no such folder: there the gate checks the example module only, and
+   the run ends with a `NOT CHECKED` line and a warning that name the modules it
+   left out. **This local run is therefore the only one that covers them.**
 
 6. **Run it** against a real Linux target and walk the manual matrix in
    [MAINTENANCE.md § What to test before releasing](MAINTENANCE.md#what-to-test-before-releasing).
@@ -101,19 +110,9 @@ memorising:
    git push origin "v$VERSION"
    ```
 
-8. **Watch the workflow.** `release.yml` re-runs everything above, then does two
-   things a local run does not: it exercises the install/update/uninstall
-   transaction (`verify-lifecycle.sh`), and it **installs the archive it just
-   built on a clean Ubuntu** before attaching it. Each gate means something
-   different when it fails:
-
-   | Gate | A failure means |
-   |---|---|
-   | Verify tag matches package version | the tag and `package.json` disagree — delete the tag, fix, re-tag |
-   | `npm run check` | source, dependencies or environment disagree with the local checks; inspect the failure before retrying |
-   | `modules:verify` | `modules.lock.json` is stale — `npm run modules:lock` and commit |
-   | `verify-lifecycle.sh` | install/update/uninstall broke; the archive would strand people mid-update |
-   | Install from the release archive | the archive is not installable. Nothing is published |
+8. **Watch the workflow.** `release.yml` runs the same command on a clean Ubuntu,
+   where it also compares the tag with `package.json`, and attaches the archive
+   the last gate installed from. When a gate fails, nothing is published.
 
 9. **Confirm the assets**: exactly `bored-manager-<version>.zip` and its
    `.sha256`. The updater matches that name with a regex
@@ -131,9 +130,12 @@ In the module's own repository.
 2. If the app's SDK moved under you, re-pin it: `npm run sdk:sync`, then
    `npm run sdk:check`. `npm run sdk:drift` says what the app has changed since
    the pin.
-3. `npm run check` — the module repos run `sdk:check` **first**, so a locally
-   edited vendored copy cannot make the rest of the run answer for a module the
-   app could not actually load.
+3. `npm run release:check` — `npm run check`, plus what only a release is held
+   to (OpenWRT: `pin:check`). The module repos run `sdk:check` **first**, so a
+   locally edited vendored copy cannot make the rest of the run answer for a module
+   the app could not actually load. `template:check` follows it and holds the shared
+   workflows and scripts to their source
+   ([MODULE-REPO.md](MODULE-REPO.md), section 4).
 4. `npm run pack`, and **write down the printed sha256**. Packing is
    byte-reproducible (a fixed zip timestamp, not the clock), so this hash is a
    property of the source rather than of one build — which is what makes it
@@ -236,7 +238,9 @@ Services in 0.5.0 — means taking it out of **both**. Removing it from
 `OFFICIAL_MODULES` alone leaves it on the page, because `mergeListings` folds
 catalog entries into the same list. It stays installable by repository name, and
 `isOfficialModuleRepo` keeps it trusted, so the user gets an `official` badge
-and no unknown-source dialog. Update the same doc set as above.
+and no unknown-source dialog. Update the same doc set as above, and add the id
+next to `service-fleet` in `uncheckedModules` (`scripts/release-rules.ts`):
+otherwise `release:check` no longer says when that module was not checked.
 
 ### 5.3 What the user sees for a module with no entry
 
@@ -301,7 +305,7 @@ All of these ticked means the app and its modules are ready to install, update
 and manage. Any of them unticked means they are not, whatever the workflow said.
 
 - [ ] Tag and `package.json` / `module.json` version agree
-- [ ] `npm run check` passes locally on a Node version supported by the locked toolchain
+- [ ] `npm run release:check` passes locally with `BM_MODULE_REPOS` set, and prints no `NOT CHECKED` line
 - [ ] `modules.lock.json` is regenerated and committed
 - [ ] The channel tables in `ARCHITECTURE.md` match the code (`npm test` proves it)
 - [ ] `CHANGELOGS.MD` (app) or `<id>/CHANGELOG.md` (module) has an entry

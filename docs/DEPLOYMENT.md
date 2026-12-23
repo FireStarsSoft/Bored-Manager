@@ -10,10 +10,8 @@ together with the module, catalog and verification steps.
 ## What a release is
 
 The app ships as a **source folder**. The installer installs dependencies and
-builds on the Linux host. Use Node.js **20.19+ on 20.x, or 22.12+**, npm,
-`unzip` and `curl` or `wget`, with access to npm and GitHub. The installer checks
-the Node major version, but the locked Vite toolchain requires this narrower
-range.
+builds on the Linux host. Use Node.js **22.12 or newer**, npm, `unzip` and
+`curl` or `wget`, with access to npm and GitHub.
 
 A release is therefore the project minus everything the development machine produced (`node_modules/`, `out/`, `data/`).
 
@@ -42,7 +40,7 @@ A zip created on Linux keeps the `+x` bit, so `./install.sh` runs straight away.
 | Included | |
 |---|---|
 | `assets/` | `icon.png` |
-| `docs/` | this documentation |
+| `docs/` | this documentation, the example module and `module-template/`, the files every module repository copies |
 | `server/` | Express + WebSocket RPC |
 | `modules/` | `modules.lock.json` — which records that the app ships no modules — plus any module that has been installed |
 | `registry/` | `modules.json` (community catalog) |
@@ -57,7 +55,7 @@ A zip created on Linux keeps the `+x` bit, so `./install.sh` runs straight away.
 | `modules-disabled/` | modules quarantined by a previous update — runtime state |
 | `modules/*.backup-*` | left behind by an interrupted module install |
 | `scripts/*.zip`, `*.log` | earlier archives and logs |
-| `.git`, `.github`, `.cursor`, `.cursorignore`, `Todos.MD`, `tests/`, `vitest.config.ts` | development only |
+| `.git`, `.github`, `.cursor`, `.cursorignore`, `.nvmrc`, `Todos.MD`, `tests/`, `vitest.config.ts` at the project root | development only |
 
 `tsconfig.test.json` ships even though `tests/` does not. The root `tsconfig.json` references it, and Vite 7 parses that reference during `vite build`; a zip without the file fails a fresh install.
 
@@ -65,15 +63,13 @@ A zip created on Linux keeps the `+x` bit, so `./install.sh` runs straight away.
 
 Pushing a tag matching `v*` runs `.github/workflows/release.yml`:
 
-1. checkout, Node 20, `npm ci`
-2. `npm run check` (typecheck + tests), `npm run build`, `npm run modules:verify`, `npm run modules:specs`, `npm run modules:compile`, and `scripts/verify-lifecycle.sh` (the install/update/uninstall transaction checks)
-3. `bash scripts/package.sh dist`
-4. Unpack the ZIP, run `install.sh --repair --no-service`, and verify that the server bundle and first-run settings file were created.
-5. `gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 --generate-notes`
+1. checkout, the Node.js line in `.nvmrc`, `npm ci`
+2. `npm run release:check`: every gate, listed in `scripts/release-check.mjs`. The last one writes the archive to `dist/`, unpacks it elsewhere and installs from it.
+3. `gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 --generate-notes`
 
-Step 2 is not ceremony. The tag is published straight from this job, so anything that would have failed on `main` has to fail here first - otherwise a build that does not typecheck becomes a release asset. `modules:verify` matters most: the packager in step 3 *rewrites* the lock, so without it a stale committed lock would be quietly corrected inside the archive and left wrong in version control.
+Step 2 is not ceremony. The tag is published straight from this job, so anything that would have failed on `main` has to fail here first - otherwise a build that does not typecheck becomes a release asset.
 
-`.github/workflows/ci.yml` runs on every push to `main` and every pull request: the same checks, plus `scripts/package.sh --check` (stages and verifies a release without writing one) and `scripts/verify-lifecycle.sh`. A second job then builds the zip and installs from it with `install.sh --repair --no-service` - the archive is what people actually run, and a release that cannot build on a target machine should fail on the pull request, not after the tag.
+`.github/workflows/ci.yml` runs the same command on every push to `main` and every pull request, on Node.js 22 and 24. The archive is what people actually run, so a release that cannot build on a target machine fails on the pull request, not after the tag.
 
 The asset name is `bored-manager-<version>.zip` (the version inside `package.json`), with a matching `.sha256` file. Users' one-liner verifies that checksum when it is present. Settings → Check for updates look for the zip on `releases/latest`; if the repo has no release yet they fall back to the source zip of `main`.
 
@@ -82,7 +78,7 @@ The asset name is `bored-manager-<version>.zip` (the version inside `package.jso
 On a new Linux machine the bootstrap is one command (see the README). `install.sh` then, in order:
 
 1. Refuse to run as root unless `BM_ALLOW_ROOT=1` (data would live in `/root`).
-2. Require Node.js major 20 or later, npm, `curl` or `wget`, and `unzip`; the build toolchain has the narrower Node range above.
+2. Require the Node.js version above, npm, `curl` or `wget`, and `unzip`.
 3. Resolve the source: in-place (the script already sits in an app folder), a local `--source` zip, a zip URL, or the latest GitHub release asset `bored-manager-*.zip`. Falling back to the source zip of `codeload.github.com/.../main` only happens when the release API says 404 (no release published yet) - any other failure to reach it (network down, rate-limited, GitHub itself down) aborts the install instead of silently building an unreleased checkout, with a hint to pass `--source <zip-or-url>`. A sibling `.sha256` file is checked when one is available.
 4. Unpack, find the unique folder that contains `package.json` named `bored-manager`.
 5. Copy into `--dir` (default `~/bored-manager`), keeping an existing `data/`.
@@ -91,7 +87,7 @@ On a new Linux machine the bootstrap is one command (see the README). `install.s
 8. Unless `--no-service`: install `~/.config/systemd/user/bored-manager.service` from `scripts/bored-manager.service` (`WorkingDirectory` / `ExecStart` rewritten to the install folder), `systemctl --user enable --now`, then `loginctl enable-linger` for the current user (`$USER`, falling back to `id -un` if that is unset). Linger is attempted as soon as the unit is enabled, independent of whether the app has actually answered HTTP yet - a slow-starting service still gets to survive logout. Fail the “started” claim if `http://127.0.0.1:<port>/` does not answer.
 9. Print `http://127.0.0.1:<port>` and, when there is a usable private IPv4, a LAN URL.
 
-`--repair` is steps 6 and 7, in the current folder — what `run.sh` and the in-app updater call. That is how a v0.3.4 install is healed on update.
+`--repair` is the Node.js check and steps 6 and 7, in the current folder — what `run.sh` and the in-app updater call. That is how a v0.3.4 install is healed on update.
 
 `--refresh` stops the app, deletes the install folder except accounts / settings / UI config / `data/module-data/` / the secret key / known hosts / the login lockouts (`data/auth-lock.json` and its `.bak`), then copies the new tree, restores those files, rebuilds and starts the service. Custom modules, metrics, sessions and logs are discarded.
 
@@ -158,6 +154,7 @@ The archive is then unpacked and graded, **PASS** or **ERROR with a reason per c
 | Valid version | not in `x.y.z` form |
 | All core files present | any path in `REQUIRED_UPDATE_ENTRIES` (`server/services/update-archive.ts`) is missing |
 | Toolchain to build present | the `vite` devDependency or the `build` script is missing |
+| Node.js new enough | the server runs an older Node.js than `engines.node` in the archive's `package.json` asks for |
 
 Non-blocking warnings: the new version is not newer than the installed one (reinstalling or downgrading on purpose is allowed), and no matching SHA-256 sidecar was available for the archive. A missing `scripts/update.sh` is **not** a warning - it is one of the required entries above, so the archive fails the check and *Confirm & install* never appears.
 
@@ -165,7 +162,7 @@ Non-blocking warnings: the new version is not newer than the installed one (rein
 
 **Confirm & install update** → the server copies `scripts/update.sh` to temp, spawns it detached, and exits 500 ms later so the RPC reply can leave. One transaction:
 
-1. `systemctl --user stop bored-manager` (ignored if there is no unit).
+1. Refuse if this machine's Node.js is older than the new version asks for, then `systemctl --user stop bored-manager` (ignored if there is no unit).
 2. Wait for the app process to disappear (up to 2 minutes).
 3. Rename **the whole app folder** to `<folder-name>.update-backup-<yyyymmdd-hhmmss>` next to it.
 4. Copy the new version into the original path.
@@ -177,7 +174,9 @@ Non-blocking warnings: the new version is not newer than the installed one (rein
 
 Because the backup exists before anything is deleted, a failed update always ends with the old version in place.
 
-The next start reads `data/update-result.json` and shows a notice — pushed to every browser that connects (a fresh page load and one that only reconnected its socket both get it), not just whichever one happens to ask first. The file is deleted once a browser acknowledges it. The script that runs is always the one from the **version that is currently installed**, copied out before quit — a change to what an update keeps only takes effect from the *next* update onwards.
+The next start reads `data/update-result.json` and shows a notice — pushed to every browser that connects (a fresh page load and one that only reconnected its socket both get it), not just whichever one happens to ask first. The file is deleted once a browser acknowledges it. The script that runs is always the one from the **version that is currently installed**, copied out before quit — a change to what an update keeps only takes effect from the *next* update onwards. The Node.js check works the same way: a version without it moves the folder first, `install.sh --repair` then refuses, and the old version is put back with the reason in `data/update.log`.
+
+After installing a newer Node.js, update with the install one-liner once, not from the app or with `./bored-manager update`: the service keeps the `PATH` it was registered with, and only the installer registers it again. If the app is not in `~/bored-manager`, end the one-liner in `bash -s -- --dir <folder>`. Without that it installs a second, empty app in `~/bored-manager` and points the service there.
 
 ### What is kept and what is lost
 

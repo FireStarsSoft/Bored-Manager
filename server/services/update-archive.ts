@@ -39,6 +39,8 @@ export interface StructuralUpdateResult {
 export interface StructuralUpdateOptions {
   currentVersion: string
   checksumVerified?: boolean
+  /** The Node.js the new version would run on; this process's own when omitted. */
+  nodeVersion?: string
 }
 
 function regularEntry(root: string, path: string, directory: boolean): boolean {
@@ -148,6 +150,31 @@ export function validateUpdateTree(
     ok: missingTools.length === 0,
     detail: missingTools.length ? `missing: ${missingTools.join(', ')}` : undefined
   })
+
+  // "engines" of the new version, read before the app stops: the update itself
+  // would only find out once the old folder has been moved aside. package.json
+  // states one minimum, ">=x.y.z" (tests/unit/scripts/node-version.test.ts).
+  const engines = isRecord(manifest?.['engines']) ? manifest['engines'] : {}
+  const nodeRange = engines['node']
+  if (nodeRange !== undefined) {
+    const minimum = /^>=(\d+\.\d+\.\d+)$/.exec(String(nodeRange))?.[1]
+    const running = options.nodeVersion ?? process.versions.node
+    if (minimum) {
+      const ok = compareVersions(running, minimum) >= 0
+      checks.push({
+        id: 'node',
+        label: `Node.js on this server is ${minimum} or newer`,
+        ok,
+        detail: ok
+          ? `This server runs ${running}`
+          : `This server runs ${running}. Nothing was changed. Install a newer Node.js on it, then run the install command from the README, ending in "bash -s -- --dir <folder>" if this app is not in ~/bored-manager: it updates this install in place, keeps its data and makes the service use the new Node.js.`
+      })
+    } else {
+      warnings.push(
+        `The Node.js version this archive needs (${JSON.stringify(nodeRange)}) could not be checked`
+      )
+    }
+  }
 
   if (options.checksumVerified === true) {
     checks.push({

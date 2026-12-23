@@ -11,9 +11,9 @@ installs ship no modules.
 
 ## Requirements
 
-- **Server:** Linux or WSL2, with Node.js **20.19+ on the 20.x line, or 22.12+**
-  and npm. These are the requirements of the locked Vite build toolchain; the
-  installer's major-version check alone does not check the full range.
+- **Server:** Linux or WSL2, with Node.js **22.12 or newer** and npm. The
+  installer checks this before it changes anything, and so does the updater of
+  every version after 0.8.0.
 - **Target:** Linux with `/proc`, `ps`, `ss` and `ip`. Modules document their
   additional tools. A sudo password enables operations that require elevation;
   readings otherwise cover what the connected user can access.

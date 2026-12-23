@@ -55,25 +55,34 @@ export function PackagesTab({ active }: { active: boolean }): React.JSX.Element 
   const [confirm, setConfirm] = React.useState<PendingConfirm | null>(null)
   const loadedRef = React.useRef(false)
   const logRef = React.useRef<HTMLPreElement | null>(null)
+  // The page stays mounted across a machine switch, so an answer can arrive
+  // when another machine is on screen. It is then dropped.
+  const machineRef = React.useRef(machineId)
+  machineRef.current = machineId
 
   const load = React.useCallback(async (): Promise<void> => {
     if (!status.connected || !machineId) return
     setLoading(true)
     try {
-      setOverview(await api.packages.overview(machineId))
+      const next = await api.packages.overview(machineId)
+      if (machineRef.current === machineId) setOverview(next)
     } catch (err) {
-      noticeError(err)
+      if (machineRef.current === machineId) noticeError(err)
     } finally {
-      setLoading(false)
+      if (machineRef.current === machineId) setLoading(false)
     }
   }, [machineId, status.connected, noticeError])
 
-  React.useEffect(() => {
+  // A layout effect: it clears the page before the browser paints the new machine.
+  React.useLayoutEffect(() => {
     loadedRef.current = false
     setOverview(null)
+    setLoading(false)
     setLog('')
     setSearchResults(null)
+    setSearching(false)
     setOpState({ running: false })
+    setConfirm(null)
   }, [machineId, machineRevision])
 
   // Load once when the tab is first opened (data is on-demand, no polling).
@@ -111,8 +120,12 @@ export function PackagesTab({ active }: { active: boolean }): React.JSX.Element 
     if (machineId) {
       void api.packages
         .state(machineId)
-        .then(setOpState)
-        .catch(noticeError)
+        .then((s) => {
+          if (machineRef.current === machineId) setOpState(s)
+        })
+        .catch((err) => {
+          if (machineRef.current === machineId) noticeError(err)
+        })
     }
     return () => {
       offLog()
@@ -127,8 +140,12 @@ export function PackagesTab({ active }: { active: boolean }): React.JSX.Element 
   const runAction = async (action: PkgAction, pkg?: string): Promise<void> => {
     setLog('')
     if (!machineId) return
-    const res = await api.packages.action(machineId, action, pkg)
-    if (!res.ok) showNotice('error', res.error || 'Could not start the operation')
+    try {
+      const res = await api.packages.action(machineId, action, pkg)
+      if (!res.ok) showNotice('error', res.error || 'Could not start the operation')
+    } catch (err) {
+      noticeError(err)
+    }
   }
 
   const doSearch = async (): Promise<void> => {
@@ -137,11 +154,12 @@ export function PackagesTab({ active }: { active: boolean }): React.JSX.Element 
     setSearching(true)
     try {
       if (!machineId) return
-      setSearchResults(await api.packages.search(machineId, q))
+      const found = await api.packages.search(machineId, q)
+      if (machineRef.current === machineId) setSearchResults(found)
     } catch (err) {
-      noticeError(err)
+      if (machineRef.current === machineId) noticeError(err)
     } finally {
-      setSearching(false)
+      if (machineRef.current === machineId) setSearching(false)
     }
   }
 
@@ -159,8 +177,8 @@ export function PackagesTab({ active }: { active: boolean }): React.JSX.Element 
     ).length
   }, [installedRows, filter])
 
-  const upgradeCols = React.useMemo(() => upgradableColumns(busy, runAction), [busy])
-  const searchCols = React.useMemo(() => searchColumns(busy, runAction), [busy])
+  const upgradeCols = React.useMemo(() => upgradableColumns(busy, runAction), [busy, machineId])
+  const searchCols = React.useMemo(() => searchColumns(busy, runAction), [busy, machineId])
   const installedCols = React.useMemo(() => installedColumns(busy, setConfirm), [busy])
 
   // "Unknown" and "none" look the same from here but are not the same answer:

@@ -40,8 +40,9 @@ export function RowDetail({
   ctx: BlockCtx
   onClose: () => void
 }): React.JSX.Element {
+  // The drawer is not the Overview card it was opened from: no handle or label floats over it.
   const body =
-    row != null ? <BlockList blocks={blocks} ctx={{ ...ctx, scope: row }} /> : null
+    row != null ? <BlockList blocks={blocks} ctx={{ ...ctx, card: undefined, scope: row }} /> : null
 
   if (view === 'modal') {
     return (

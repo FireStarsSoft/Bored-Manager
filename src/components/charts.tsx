@@ -148,7 +148,6 @@ function TimeAreaChart({
   max,
   valueTicks,
   timeTickCount,
-  yAxisWidth,
   formatValue,
   legend,
   heightClass,
@@ -160,7 +159,6 @@ function TimeAreaChart({
   max?: number
   valueTicks: number
   timeTickCount: number
-  yAxisWidth: number
   formatValue?: (v: number) => string
   legend?: boolean
   heightClass: string
@@ -210,7 +208,6 @@ function TimeAreaChart({
                 rightValueFormatter: rightFmt
               }
             : {})}
-          yAxisWidth={yAxisWidth}
           valueFormatter={valueFormatter}
           tooltipLabelFormatter={tooltipTime}
         />
@@ -254,7 +251,6 @@ export function Sparkline({
       max={max}
       valueTicks={3}
       timeTickCount={3}
-      yAxisWidth={54}
       formatValue={formatValue}
       legend={legend}
       heightClass={cn('h-28', className)}
@@ -292,7 +288,6 @@ export function DetailChart({
       max={max}
       valueTicks={4}
       timeTickCount={5}
-      yAxisWidth={58}
       formatValue={formatValue}
       legend={legend}
       heightClass={height}

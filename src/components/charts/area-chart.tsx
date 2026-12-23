@@ -137,7 +137,6 @@ export interface AreaChartProps extends React.HTMLAttributes<HTMLDivElement> {
   rightMaxValue?: number
   rightValueFormatter?: (value: number) => string
   autoMinValue?: boolean
-  yAxisWidth?: number
   xAxisHeight?: number
   showXAxis?: boolean
   showYAxis?: boolean
@@ -167,7 +166,6 @@ export function AreaChart({
   rightMaxValue,
   rightValueFormatter,
   autoMinValue = false,
-  yAxisWidth = 54,
   xAxisHeight = 20,
   showXAxis = true,
   showYAxis = true,
@@ -218,6 +216,8 @@ export function AreaChart({
           // Room for the topmost value label, which is centred on the top
           // gridline and would otherwise be clipped. Dual-axis: the right
           // YAxis width itself reserves the strip, so the margin stays thin.
+          // Both are as wide as their labels: in a fixed strip a long one such
+          // as "162 MB/s" wraps or loses its first digit.
           margin={{ top: 10, right: hasRight ? 4 : 14, bottom: 0, left: 4 }}
         >
           {showGridLines && (
@@ -247,7 +247,7 @@ export function AreaChart({
           <YAxis
             hide={!showYAxis}
             {...(hasRight ? { yAxisId: 'left' } : {})}
-            width={yAxisWidth}
+            width="auto"
             type="number"
             domain={yAxisDomain as AxisDomain}
             ticks={yTicks}
@@ -259,7 +259,7 @@ export function AreaChart({
               yAxisId="right"
               orientation="right"
               hide={!showYAxis}
-              width={yAxisWidth}
+              width="auto"
               type="number"
               domain={rightDomain as AxisDomain}
               ticks={rightYTicks}

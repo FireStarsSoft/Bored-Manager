@@ -182,25 +182,32 @@ existed.
 
 ### 5.1 Refreshing an entry a module already has
 
-In **this** repository, after the module's release is published:
+In **this** repository, after the module's release is published, download the
+asset and let the script write the entry:
 
-```jsonc
-{
-  "id": "disk",
-  "version": "2.1.1",
-  "download": "https://github.com/FireStarsSoft/Bored-Manager-Disk/releases/download/v2.1.1/disk-2.1.1.zip",
-  "sha256": "<the hash from §3 step 4, confirmed against the published asset>",
-  "verifiedAt": "<the day you checked it>"
-}
+```bash
+curl -fsSL -o /tmp/disk-2.1.1.zip <download-url>
+npm run modules:catalog-entry -- /tmp/disk-2.1.1.zip --url <download-url>
 ```
 
-Those four fields move every time. **`minAppVersion` moves too, whenever the
-release raised it** — and forgetting it is worse than it looks, because the
-catalog entry is what the Update button reads, not the manifest inside the
-archive. An entry still claiming `0.4.0` for a module that now needs `0.6.0`
-lights the button up for everyone on the older app, downloads the zip, and
-fails at grading: the one case the dimmed-button-with-a-reason design exists
-to prevent.
+Put the printed entry in `registry/modules.json` in place of the module's old
+one. Its `description` is the manifest's, and the Modules page shows the
+catalog's: where the old entry says more (`processes` and `openwrt` do today),
+keep the old `description`.
+**The archive must be the downloaded asset, not a local build**: `sha256`
+is taken from the file you give the script, and what installs compare it with is
+the published file. It must also equal the hash from §3 step 4; §3 step 6 says
+what a mismatch means. `verifiedAt` is today unless you add `--date YYYY-MM-DD`.
+
+The script prints no entry when one breaks a rule, and
+`tests/unit/server/registry-catalog.test.ts` holds the whole file to the same
+rules. What no rule can see is a `minAppVersion` that was not raised with the
+release, so do not edit that field by hand: the script copies it from the
+manifest. Forgetting it is worse than it looks, because the catalog entry is what
+the Update button reads, not the manifest inside the archive. An entry still
+claiming `0.4.0` for a module that now needs `0.6.0` lights the button up for
+everyone on the older app, downloads the zip, and fails at grading: the one case
+the dimmed-button-with-a-reason design exists to prevent.
 
 `registry/modules.json` on `main` **is** the catalog every install reads, live
 and without an app release — which is the whole benefit and the whole risk. An

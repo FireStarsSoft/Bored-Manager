@@ -38,7 +38,7 @@ and caches the result in `data/registry-cache.json` for 24 hours (Settings -> Mo
 | `homepage` | Optional; opened in a new tab from the catalog. |
 | `repo` | Optional `owner/repo` the module is developed in, so Settings -> Modules -> Check for updates has somewhere to ask. Discovery only: it has **no** effect on whether an install is verified, and a malformed value is dropped while the rest of the entry is kept. |
 | `version` | The version that was reviewed - not necessarily the module's latest. |
-| `minAppVersion` | Optional, same meaning as in `module.json`. |
+| `minAppVersion` | Same meaning as in `module.json`. The app reads an entry without it; the check under "Adding an entry" refuses one. |
 | `download` | Direct link to the reviewed archive - a GitHub release asset. |
 | `sha256` | Hex SHA-256 of that exact zip file. Verification also binds the id, version and install URL; the hash alone is insufficient. |
 | `verifiedAt` | `YYYY-MM-DD` the entry was last reviewed. |
@@ -63,7 +63,7 @@ A file that fails to parse, or whose `registryVersion` this app does not speak, 
 
 ## Adding an entry
 
-Open a pull request adding one object to `modules` above, with `download` pointing at a GitHub release asset and `sha256` computed from that exact file. A maintainer reviews the module's code before merging.
+Download the published release asset and run `npm run modules:catalog-entry -- <archive.zip> --url <download URL>` on it - on the downloaded file, not on a local build, because `sha256` is computed from the file you give it. Open a pull request adding the object it prints to `modules` above. `tests/unit/server/registry-catalog.test.ts` checks every entry: among other things `download` must be a release asset of a first-party owner, and `minAppVersion` must be present and not above the app's own version. A maintainer reviews the module's code before merging.
 
 The example above illustrates the schema; it does not promise that its download
 asset exists. Publish and verify the real archive before listing it. See the

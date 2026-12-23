@@ -68,7 +68,7 @@ Not tagged and not published. Source version 0.8.0 (`package.json`).
   `data/auth-lock.json` and its `.bak` recovery copy, and in-app updates started
   from this version onward carry them over too. The in-app update *to* 0.8.0
   still runs the previous version's updater, so that one update still lifts
-  lockouts. `scripts/verify-lifecycle.sh` has not been run on these changes.
+  lockouts.
 
 **For module authors (storage)**
 
@@ -81,9 +81,40 @@ Not tagged and not published. Source version 0.8.0 (`package.json`).
 
 **Fixes and small changes**
 
+- The preset buttons on the Terminals page (Shell, watch nvidia-smi, glances,
+  lazydocker), Update lists, Upgrade all and Autoremove on the Packages page,
+  and reconnecting to a saved machine no longer fail. Each leaves out an
+  optional value, which reached the server as `null` and was refused. Versions
+  0.3.3 to 0.7.0 have this fault.
+- A terminal that cannot be opened now says why, on the Terminals page and in a
+  module's `terminal` block, and so does a package action. A refused request
+  used to show nothing.
+- After a switch to another machine, the Packages page shows and changes only
+  the machine on screen. Upgrade and Install in a row could still run on the
+  machine shown before, and a late answer or an open confirmation of that machine
+  stayed on the page. Versions 0.3.3 to 0.7.0 have this fault.
 - Long-window chart thinning (the server's `downsample` and the browser's
   `thin`) no longer counts a missing value as 0. Each value is averaged over the
-  samples that read it, and a bucket with no reading leaves a gap.
+  samples that read it, and a bucket with no reading leaves a gap. The
+  Overview page's cards leave a missing stored value out too.
+- The highest label on a chart's axis stays on one line. "10.7 KB/s" used to
+  wrap and lose its upper half.
+- The handle that moves an Overview card no longer sits on the title of a module
+  card that starts with a titled section: the module's icon now stands beside the
+  title, as on the built-in cards.
+- On a phone the Overview is one column of cards, in the order of the wide
+  layout, with their titles in full. Dragging there changes only the order, and
+  resizing needs a wider screen.
+- The interval label on a module's Overview card stands in the header row of the
+  card's first section. It used to cover the refresh button on File systems and
+  Container resources. On a card without such a row, such as the fleet status
+  wall of Services, the label and the handle still float over the content.
+- Tabs stand above their text and the open one is marked, in Settings → Modules
+  → Details and on the Terminals page. The styles looked for marks the tab
+  component does not set. The same rules draw the separator lines and the joined
+  corners of button groups, such as the time window picker.
+- The buttons of the "no password yet" and "new address is not live yet" notices
+  in Settings stand under the text. They used to push the text away from its icon.
 - A searchable select shows the "Select…" placeholder when nothing is
   selected, shows the value when the selected option has an empty label, and
   `SelectField` keeps its `size` when it switches to the searchable form.
@@ -94,7 +125,12 @@ Not tagged and not published. Source version 0.8.0 (`package.json`).
   whose value is missing or not a finite number is left without a value.
 - A select with more than 20 options becomes a searchable list. This applies to
   every select built on the app's select field, not only to module forms.
+- Libraries with known security faults are updated: `multer`, `body-parser`,
+  `proxy-addr`, `qs`, `es-toolkit` and `ws` in the shipped app, and several
+  build tools. `npm audit` reports none on 23 December 2026.
 - The root version in `package-lock.json` was still 0.4.0; it now matches
   `package.json`.
+- `npm run modules:catalog-entry` prints the catalog entry for a downloaded module
+  release, and a unit test checks every entry of `registry/modules.json`.
 - `scripts/package.sh --check` knows `CLAUDE.local.md` as a development
   leftover that is not packaged.

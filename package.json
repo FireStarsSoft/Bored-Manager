@@ -23,6 +23,7 @@
     "modules:lock": "node scripts/modules-lock.mjs",
     "modules:verify": "node scripts/modules-lock.mjs --check",
     "modules:pack": "node scripts/package-module.mjs",
+    "modules:catalog-entry": "tsx scripts/catalog-entry.mjs",
     "modules:specs": "tsx scripts/check-specs.mjs",
     "modules:compile": "tsx scripts/compile-modules.mjs",
     "modules:consumers": "tsx scripts/check-module-consumers.mjs"

@@ -62,6 +62,7 @@ const storeMocks = vi.hoisted(() => {
     openBlockTerminals: Record<string, Entry>
     machines: Array<{ machineId: string; label?: string; host?: string }>
     showNotice: (kind: 'error' | 'info', text: string) => void
+    noticeError: (err: unknown) => void
     setBlockTerminal: (key: string, value: Entry | null) => void
   }
   let state: FakeState
@@ -78,6 +79,7 @@ const storeMocks = vi.hoisted(() => {
     openBlockTerminals: {},
     machines: [],
     showNotice: vi.fn(),
+    noticeError: vi.fn(),
     setBlockTerminal
   }
   return { getListeners: () => listeners, getState: () => state, setState: (patch: Partial<FakeState>) => {
@@ -125,6 +127,24 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('TerminalBlockView', () => {
+  it('reports a refused request and lets the button be used again', async () => {
+    const noticeError = vi.fn()
+    storeMocks.setState({ noticeError })
+    const refused = new Error('refused')
+    terminalsMocks.createTargetTerminal.mockRejectedValue(refused)
+
+    render(
+      <TooltipProvider>
+        <TerminalBlockView block={block} ctx={ctxFor('a')} />
+      </TooltipProvider>
+    )
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: /Open shell/ })
+    fireEvent.click(button)
+
+    await waitFor(() => expect(noticeError).toHaveBeenCalledWith(refused))
+    await waitFor(() => expect(button.disabled).toBe(false))
+  })
+
   it('opens a terminal against the store entry and shows a placeholder once ctx.machineId no longer matches it', async () => {
     const info: TerminalInfo = { id: 't1', machineId: 'a', title: 'x', preset: 'custom' } as TerminalInfo
     terminalsMocks.createTargetTerminal.mockResolvedValue({ ok: true, info })

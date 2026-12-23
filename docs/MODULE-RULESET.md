@@ -1279,7 +1279,7 @@ The in-app catalog is `registry/modules.json` on the configured update repo's `m
 
 1. Attach the zip to a GitHub release.
 2. Hash **that exact file**: `sha256sum my-module-1.0.0.zip`.
-3. Open a pull request adding one object to `registry/modules.json`:
+3. Open a pull request adding one object to `registry/modules.json`. At present `tests/unit/server/registry-catalog.test.ts` accepts first-party modules only: an entry whose `download` is not under an owner in `OFFICIAL_MODULE_OWNERS` fails CI, and a module of another owner is installed from its release URL instead. The object looks like this:
 
 ```json
 {

@@ -216,7 +216,7 @@ npm run modules:pack -- my-module     # scripts/my-module-1.0.0.zip
 npm run modules:pack -- docs/examples/hello
 ```
 
-Attach the zip to a GitHub release and either hand out the asset URL or open a PR to `registry/modules.json` (see [MODULE-RULESET.md](MODULE-RULESET.md#getting-into-the-catalog)). Users paste the URL into Settings → Modules, pick the file, or press Install on a catalog row.
+Attach the zip to a GitHub release and hand out the asset URL; a first-party module can also get an entry in `registry/modules.json` (see [MODULE-RULESET.md](MODULE-RULESET.md#getting-into-the-catalog)). Users paste the URL into Settings → Modules, pick the file, or press Install on a catalog row.
 
 ## Uninstalling
 

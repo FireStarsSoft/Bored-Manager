@@ -96,6 +96,9 @@ module root. See [MODULE-REPO.md](MODULE-REPO.md).
 
 Before merging an entry into `registry/modules.json`:
 
+- The catalog test accepts a `download` under a first-party owner only. Listing
+  a module of another owner also needs that rule changed in
+  `scripts/catalog-rules.ts`.
 - Match `id`, `version` and `minAppVersion` to the manifest. Fill the direct
   download URL, exact zip SHA-256 and `verifiedAt` date.
 - Re-download the published asset and check its hash. Do not vouch for an

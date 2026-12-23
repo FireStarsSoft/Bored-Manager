@@ -36,6 +36,7 @@ Open the URL Vite prints (typically `http://localhost:5173`). The same `/api` an
 | `npm run modules:lock` | regenerate `modules/modules.lock.json` |
 | `npm run modules:verify` | fail if the lock is out of date |
 | `npm run modules:pack -- <id-or-path>` | zip one module for distribution |
+| `npm run modules:catalog-entry -- <zip> --url <download>` | print the catalog entry for a downloaded release asset ([RELEASE.md](RELEASE.md#5-catalog-and-lists)) |
 | `npm run modules:consumers -- --module /frozen/module --out /private/new-results` | typecheck, compile and validate UI specs of real consumers against this app's shared SDK; repeat `--module` for more consumers |
 | `./run.sh` | production start: build if sources are newer, then exec the server |
 | `./bored-manager start\|stop\|status\|unlock\|update\|uninstall` | the installed-app launcher |

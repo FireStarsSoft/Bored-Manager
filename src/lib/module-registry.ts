@@ -167,6 +167,13 @@ export function iconByName(name: string | undefined): LucideIcon {
   return (name && ICONS[name]) || Puzzle
 }
 
+/** The icon a module has in the sidebar: that of its first page. */
+export function moduleIcon(manifest: ModuleManifest | undefined): LucideIcon {
+  const pages = [...(manifest?.pages ?? [])]
+  pages.sort((a, b) => (a.order ?? 50) - (b.order ?? 50) || a.id.localeCompare(b.id))
+  return iconByName(pages[0]?.icon)
+}
+
 export interface SidebarPageEntry {
   id: string
   label: string

@@ -37,6 +37,7 @@ function terminalKey(moduleId: string, block: TerminalBlock, scope: unknown): st
 
 export function TerminalBlockView({ block, ctx }: { block: TerminalBlock; ctx: BlockCtx }): React.JSX.Element {
   const showNotice = useApp((s) => s.showNotice)
+  const noticeError = useApp((s) => s.noticeError)
   const machines = useApp((s) => s.machines)
   const setBlockTerminal = useApp((s) => s.setBlockTerminal)
   const key = terminalKey(ctx.moduleId, block, ctx.scope)
@@ -81,6 +82,8 @@ export function TerminalBlockView({ block, ctx }: { block: TerminalBlock; ctx: B
         return
       }
       setBlockTerminal(key, { terminalId: res.info.id, machineId: res.info.machineId })
+    } catch (err) {
+      noticeError(err)
     } finally {
       setOpening(false)
     }

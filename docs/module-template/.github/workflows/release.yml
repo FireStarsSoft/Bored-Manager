@@ -1,0 +1,38 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      # The module's module.json is the only place the version lives - the app
+      # reads it from there, so the tag has to agree with it rather than the
+      # other way round.
+      - name: Verify tag matches the module version
+        run: node scripts/release-module.mjs tag "$GITHUB_REF_NAME"
+      - run: npm ci
+      # A tag publishes straight from this job, so everything main's CI would
+      # have rejected has to be rejected here too. What a repository holds only
+      # a release to, and not every branch, it adds to its own release:check in
+      # package.json.
+      - run: npm run release:check
+      - run: npm run pack
+      # Exactly one .zip may be attached: the app picks a module archive by "the
+      # only zip asset attached", so a second one turns every install into an
+      # error rather than a guess. This step refuses anything but the one zip of
+      # this version with the right .sha256 beside it.
+      - run: node scripts/release-module.mjs notes notes.md
+      - name: Publish
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.zip.sha256 \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

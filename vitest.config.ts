@@ -23,6 +23,9 @@ export default defineConfig({
     environment: 'node',
     globals: true,
     include: ['tests/**/*.test.{ts,tsx}'],
+    // One worker unless VITEST_MAX_WORKERS says otherwise: Vitest reads that
+    // variable itself and puts it over this value.
+    maxWorkers: 1,
     setupFiles: ['tests/setup.ts'],
     clearMocks: true,
     restoreMocks: true,

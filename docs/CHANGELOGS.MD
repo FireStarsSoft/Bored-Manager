@@ -16,6 +16,22 @@ completed acceptance. Current compatibility and migration guidance remains in
 [MODULES.md](MODULES.md#what-an-app-update-does-to-modules) and
 [MAINTENANCE.md](MAINTENANCE.md#schema-versions).
 
+## Unreleased
+
+**For operators**
+
+- **Node.js 22.12 is the minimum.** 0.8.0 also runs on Node.js 20.19. The
+  installer refuses an older Node.js before it changes anything, and so do the
+  in-app update check and `scripts/update.sh` of this version. The updater of
+  0.8.0 and earlier does not look: it moves the app aside, the new installer
+  refuses, and the old version is put back.
+
+**For module authors**
+
+- **A paged source without `minAppVersion` 0.8.0 is a spec error.** The installer
+  refuses such a module, and an installed one does not show that page. 0.8.0
+  accepts it.
+
 ## 0.8.0
 
 **For module authors**

@@ -5,8 +5,10 @@ Getting the project running, and where to put a change.
 ## Setup
 
 Use **Linux** or **WSL2** for a local target. The supported server environment
-is Linux; the connected target must also be Linux. The locked Vite toolchain
-requires Node.js **20.19+ on 20.x, or 22.12+**, with npm.
+is Linux; the connected target must also be Linux. Development, build and server
+need Node.js **22.12 or newer**, with npm; `nvm use` picks the 22 line from
+`.nvmrc`. The minimum is set by `engines` in `package.json`, and
+`tests/unit/scripts/node-version.test.ts` holds every other place to it.
 
 ```bash
 npm ci --include=dev
@@ -33,6 +35,8 @@ Open the URL Vite prints (typically `http://localhost:5173`). The same `/api` an
 | `npm test` | Vitest unit + integration, then the protocol contract: every RPC, send, push and `/api` route has to line up between `server/`, `src/lib/ws-api.ts` **and** the channel tables in [ARCHITECTURE.md](ARCHITECTURE.md) |
 | | Three of those tests are sweeps rather than cases, and each fails on something *new* rather than something broken: every block type in `BlockRenderer` has to be rendered by `every-block-type.test.tsx`, every module in the lock has to be listed in `spec-contract.test.ts` (which activates it and checks that every method its specs call is one its `main/` registered), and every installer check id has to appear in [MODULE-RULESET.md](MODULE-RULESET.md) |
 | `npm run check` | typecheck then `npm test` |
+| `npm run release:check` | every gate CI and a release run, in order; the list is `GATES` in `scripts/release-check.mjs`. Needs Linux or WSL2 |
+| | Vitest uses one worker; set `VITEST_MAX_WORKERS` to use more |
 | `npm run modules:lock` | regenerate `modules/modules.lock.json` |
 | `npm run modules:verify` | fail if the lock is out of date |
 | `npm run modules:pack -- <id-or-path>` | zip one module for distribution |
@@ -170,12 +174,11 @@ Keep this in mind before adding a dependency with a native component.
 ## Before opening a change
 
 ```bash
-npm run typecheck
-npm test
+npm run check
 npm run build
 ```
 
-CI on `main` and pull requests runs those three, then `modules:verify`, `modules:specs` and `modules:compile`, then `scripts/package.sh --check` (would a release archive be complete, and is the committed module lock current?) and `scripts/verify-lifecycle.sh`. A second job packages the zip and installs from it with `install.sh --repair --no-service`.
+CI on `main` and pull requests runs `npm run release:check` on Node.js 22 and 24. That includes these two, checks the version, the modules and the installer, and ends by installing from the archive it built. To see all of it before you push, run it yourself; it takes several minutes.
 
 `modules:specs` and `modules:compile` cover `modules/` - empty in a checkout - and `docs/examples/hello`, whose `main/` is part of `tsconfig.node.json`. The example the docs tell people to copy is the only module left in this repository, so it is also the only thing exercising `tests/helpers/module-harness.ts` here (see `tests/unit/modules/example-hello.test.ts`), which every first-party module repository vendors.
 

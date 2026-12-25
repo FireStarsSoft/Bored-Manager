@@ -11,43 +11,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
-      # Plain YAML scalars keep backslashes literal, so escaping the inner
-      # quotes here reached bash as `require(` outside any quoting - a syntax
-      # error that failed the job before it could compare anything. A block
-      # scalar keeps the shell quoting readable and reports the mismatch.
-      - name: Verify tag matches package version
-        run: |
-          VERSION="$(node -p 'require("./package.json").version')"
-          test "$GITHUB_REF_NAME" = "v$VERSION" || {
-            echo "tag $GITHUB_REF_NAME does not match package.json version $VERSION" >&2
-            exit 1
-          }
       - run: npm ci
-      # A tag publishes straight from this job, so everything main's CI would
-      # have rejected has to be rejected here too - a build that does not
-      # typecheck must never become a release asset. modules:verify runs before
-      # package.sh in particular: packaging regenerates modules.lock.json, so a
-      # stale committed lock would otherwise be quietly fixed up in the archive
-      # and stay wrong in the repository.
-      - run: npm run check
-      - run: npm run build
-      - run: npm run modules:verify
-      - run: npm run modules:specs
-      - run: npm run modules:compile
-      - run: bash scripts/verify-lifecycle.sh
-      - run: bash scripts/package.sh dist
-      - name: Install from the release archive
-        run: |
-          set -euo pipefail
-          WORK="$(mktemp -d)"
-          unzip -q dist/bored-manager-*.zip -d "$WORK"
-          APP="$(find "$WORK" -maxdepth 1 -type d -name 'bored-manager-*' | head -n 1)"
-          cd "$APP"
-          bash install.sh --repair --no-service
-          test -f out/server/index.mjs
-          test -f data/user-settings/settings.json
+      # A tag publishes straight from this job, so it passes the same gates as
+      # main (scripts/release-check.mjs), and the tag has to name the version in
+      # package.json. The archive the last gate installed from is in dist/, and
+      # that one is published.
+      - run: npm run release:check
+        env:
+          VITEST_MAX_WORKERS: 3
       - run: gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

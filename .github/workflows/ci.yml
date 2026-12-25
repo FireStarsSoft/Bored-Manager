@@ -6,50 +6,21 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The minimum's line ("engines" in package.json) and the current one.
+        node: [22, 24]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - run: npm run modules:verify
-      - run: npm run modules:specs
-      - run: npm run modules:compile
-      # Would the release archive be complete, and does the committed module
-      # lock still match modules/? --check answers both without writing an
-      # archive or rewriting the lock the way a real packaging run does.
-      - run: bash scripts/package.sh --check
-      # install.sh / update.sh / uninstall.sh against a dummy app tree. Needs
-      # the repo's node_modules (the installer borrows its tsx to seed
-      # settings), so it belongs in this job rather than the one below.
-      - run: bash scripts/verify-lifecycle.sh
-
-  package:
-    # The zip is what people actually install from, so build one and install it
-    # the way a user would. 0.3.4 shipped an archive that could not build on the
-    # target machine, and nothing here would have caught it.
-    needs: check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - run: bash scripts/package.sh dist
-      - name: Install from the archive
-        run: |
-          set -euo pipefail
-          WORK="$(mktemp -d)"
-          unzip -q dist/bored-manager-*.zip -d "$WORK"
-          APP="$(find "$WORK" -maxdepth 1 -type d -name 'bored-manager-*' | head -n 1)"
-          cd "$APP"
-          # --repair installs dependencies and builds in place; --no-service
-          # keeps the runner out of systemd. This is the whole point of the job:
-          # only the files inside the archive are available here.
-          bash install.sh --repair --no-service
-          test -f out/server/index.mjs
-          test -f data/user-settings/settings.json
+      # Every gate, and the only list of them: scripts/release-check.mjs. It
+      # ends by building the archive and installing from it, because the archive
+      # is what people run.
+      - run: npm run release:check
+        env:
+          VITEST_MAX_WORKERS: 3

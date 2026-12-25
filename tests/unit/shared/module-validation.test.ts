@@ -899,3 +899,54 @@ describe('forward compatibility of a spec', () => {
     expect(manifestProblems({ ...manifest, somethingNewEntirely: { a: 1 } })).toEqual([])
   })
 })
+
+describe('paged sources and minAppVersion', () => {
+  const table = {
+    blocks: [
+      {
+        type: 'table',
+        source: { kind: 'invoke', method: 'rows', paged: true },
+        columns: [{ key: 'name', label: 'Name' }]
+      }
+    ]
+  }
+  const select = {
+    blocks: [
+      {
+        type: 'form',
+        fields: [
+          {
+            key: 'wan',
+            label: 'WAN',
+            input: 'select',
+            optionsFrom: { kind: 'invoke', method: 'rows', paged: true }
+          }
+        ],
+        submit: { label: 'Save', method: 'rows' }
+      }
+    ]
+  }
+  const problems = (spec: unknown, minAppVersion?: string) =>
+    specProblems(spec, { ...manifest, methods: ['rows'], minAppVersion })
+
+  it('refuses a paged source in a module that installs on an app without it', () => {
+    for (const minAppVersion of [undefined, '0.7.9']) {
+      expect(problems(table, minAppVersion)).toEqual([
+        'blocks[0].source: a paged source needs "minAppVersion": "0.8.0" or later in module.json'
+      ])
+      expect(problems(select, minAppVersion)).toEqual([
+        'blocks[0].fields[0].optionsFrom: a paged source needs "minAppVersion": "0.8.0" or later in module.json'
+      ])
+    }
+  })
+
+  it('accepts it from 0.8.0 on, and asks nothing of a source that is not paged', () => {
+    for (const minAppVersion of ['0.8.0', '0.10.0', '1.0.0']) {
+      expect(problems(table, minAppVersion)).toEqual([])
+      expect(problems(select, minAppVersion)).toEqual([])
+    }
+    const plain = structuredClone(table)
+    plain.blocks[0]!.source.paged = false
+    expect(problems(plain)).toEqual([])
+  })
+})

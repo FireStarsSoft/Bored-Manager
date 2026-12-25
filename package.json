@@ -20,6 +20,7 @@
     "test:scripts": "tsx scripts/check-protocol-contract.ts",
     "test": "npm run test:unit && npm run test:integration && npm run test:scripts",
     "check": "npm run typecheck && npm test",
+    "release:check": "tsx scripts/release-check.mjs",
     "modules:lock": "node scripts/modules-lock.mjs",
     "modules:verify": "node scripts/modules-lock.mjs --check",
     "modules:pack": "node scripts/package-module.mjs",
@@ -30,6 +31,9 @@
   },
   "author": "",
   "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "dependencies": {
     "@tanstack/react-table": "^9.1.2",
     "@tanstack/react-virtual": "^3.14.9",

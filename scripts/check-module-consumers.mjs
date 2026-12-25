@@ -16,6 +16,15 @@ if (values.help) {
   process.exit(0)
 }
 if (!values.module?.length || !values.out) throw Error('--module and --out required')
+// The app typechecks its own main halves with this file, so consumers get its rules too.
+const tsconfig = path.join(app, 'tsconfig.node.json')
+function compilerOptions() {
+  const { config, error } = ts.readConfigFile(tsconfig, ts.sys.readFile)
+  const parsed = error ? null : ts.parseJsonConfigFileContent(config, ts.sys, app, undefined, tsconfig)
+  const problem = error ?? parsed.errors[0]
+  if (problem) throw Error(`tsconfig.node.json: ${ts.flattenDiagnosticMessageText(problem.messageText, '\n')}`)
+  return parsed.options
+}
 const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 function files(root) {
   const result = []
@@ -34,7 +43,7 @@ for (const root of [app, ...modules]) {
   if (!relative || (!relative.startsWith('..' + path.sep) && !path.isAbsolute(relative))) throw Error('Output must be outside app and consumers')
 }
 const sourceHashes = () => Object.fromEntries([...new Set([...files(path.join(app, 'shared')), ...files(path.join(app, 'server')),
-  fileURLToPath(import.meta.url), path.join(app, 'package-lock.json'),
+  fileURLToPath(import.meta.url), tsconfig, path.join(app, 'package-lock.json'),
   path.join(app, 'node_modules', '.package-lock.json'), ...modules.flatMap(files)])].sort().map(file => [file, hash(file)]))
 const before = sourceHashes()
 fs.mkdirSync(out, { recursive: false, mode: 0o700 })
@@ -47,6 +56,7 @@ const ids = new Set()
 try {
   save()
   const { compileModuleAt } = await import('../server/services/module-compiler.ts')
+  const options = compilerOptions()
   for (const root of modules) {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'module.json'), 'utf8'))
     const index = report.modules.length, row = { root, id: manifest.id, passed: false, problems: [], specs: [] }
@@ -58,12 +68,6 @@ try {
       ids.add(manifest.id)
       const names = files(path.join(root, 'main')).filter(file => /\.tsx?$/.test(file))
       if (!names.length) throw Error('No consumer TypeScript main files')
-      const options = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
-        moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ['lib.es2023.d.ts'],
-        strict: true, noUnusedLocals: true, noUnusedParameters: true, noEmit: true, skipLibCheck: true,
-        esModuleInterop: true, resolveJsonModule: true, forceConsistentCasingInFileNames: true,
-        types: ['node'], typeRoots: [path.join(app, 'node_modules', '@types')],
-        paths: { '@shared/*': [path.join(app, 'shared', '*').replaceAll('\\', '/')] } }
       const program = ts.createProgram(names, options), diagnostics = ts.getPreEmitDiagnostics(program)
       const log = ts.formatDiagnostics(diagnostics, { getCanonicalFileName: name => name, getCurrentDirectory: () => app, getNewLine: () => '\n' })
       fs.writeFileSync(path.join(out, `${index}-types.log`), log)

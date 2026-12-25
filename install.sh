@@ -31,6 +31,11 @@ Environment:
 EOF
 }
 
+# The oldest Node.js this version builds and runs on: "engines" in package.json,
+# written out because the one-liner runs before there is a package.json to read.
+# tests/unit/scripts/node-version.test.ts keeps the two equal.
+NODE_MIN="22.12.0"
+
 PORT=8686
 HOST=0.0.0.0
 DIR="${HOME}/bored-manager"
@@ -274,6 +279,32 @@ confirm_destructive() {
   [ "${ans:-}" = "YES" ] || die "Aborted."
 }
 
+# Runs before anything is written. --repair needs it too: that is how an update
+# started by an older version, which does not check this itself, gets here.
+require_node() {
+  local found=""
+  if command -v node >/dev/null 2>&1; then
+    found="$(node -v)"
+    if [ "$(printf '%s\n' "$NODE_MIN" "${found#v}" | sort -V | head -n 1)" = "$NODE_MIN" ]; then
+      echo "  Node.js $found OK"
+      return 0
+    fi
+    echo "ERROR: Node.js $NODE_MIN or newer is required (found $found)." >&2
+  else
+    echo "ERROR: Node.js was not found; $NODE_MIN or newer is required." >&2
+  fi
+  cat >&2 <<EOF
+Install it with nvm (https://github.com/nvm-sh/nvm):
+  nvm install ${NODE_MIN%%.*}
+or from your distribution, if its nodejs package is new enough.
+Then run the install command from the README in a shell where 'node -v' shows
+the new version, ending in "bash -s -- --dir <folder>" if the app is not in
+~/bored-manager. An existing install is updated in place: its data is kept, and
+its service starts using that Node.js.
+EOF
+  exit 1
+}
+
 # --- repair: stay in the app folder, reinstall deps, rebuild -----------------
 repair_app() {
   [ -f package.json ] || die "run --repair from the app folder (no package.json here)"
@@ -313,6 +344,7 @@ repair_app() {
 
 if [ "$REPAIR" -eq 1 ]; then
   echo "==> Bored Manager repair"
+  require_node
   repair_app
   seed_settings
   echo "==> Repair complete."
@@ -324,22 +356,7 @@ if [ "$(id -u)" -eq 0 ] && [ "${BM_ALLOW_ROOT:-}" != "1" ]; then
   die "refusing to run as root (data would live in /root). Re-run as a normal user, or set BM_ALLOW_ROOT=1"
 fi
 
-if ! command -v node >/dev/null 2>&1; then
-  echo "ERROR: Node.js was not found."
-  echo "On Ubuntu / Kali:"
-  echo "  sudo apt update && sudo apt install -y nodejs npm"
-  echo "If apt's nodejs is older than 20, use nvm instead: https://github.com/nvm-sh/nvm"
-  exit 1
-fi
-NODE_MAJOR="$(node -v | sed 's/v\([0-9]*\).*/\1/')"
-if [ "${NODE_MAJOR:-0}" -lt 20 ]; then
-  echo "ERROR: Node.js 20+ is required (found $(node -v))."
-  echo "On Ubuntu / Kali:"
-  echo "  sudo apt update && sudo apt install -y nodejs npm"
-  echo "If apt's nodejs is older than 20, use nvm: https://github.com/nvm-sh/nvm"
-  exit 1
-fi
-echo "  Node.js $(node -v) OK"
+require_node
 
 # npm is a separate package on Debian/Ubuntu, so a machine can have a perfectly
 # good Node and no npm at all. repair_app runs `npm install` and `npm run
